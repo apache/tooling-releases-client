@@ -2,7 +2,7 @@
 
 We use a transcript format to test the CLI of the ATR client. This is a guide to that format.
 
-Each `.t` transcript file is a stateful session with a console. Commands are prefixed by `"$ "`, `"! "`, or `"* "`, depending on whether they are expected to succeed, fail, or either.
+Each `.t` transcript file is a stateful session with a console. Commands are prefixed by `"$ "`, `"! "`, or `"* "`, depending on whether they are expected to succeed, fail, or either. A command prefixed by `"~ "` is expected to succeed, and is run again every half second for up to a minute until it does. Use it for a command that depends on a task the server has queued, such as announcing a release once its publish has finished.
 
 ```
 $ echo this should succeed

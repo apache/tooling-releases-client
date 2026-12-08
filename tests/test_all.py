@@ -169,6 +169,8 @@ wzzaeijzmkorgOs2bIVmRA0=
 REGEX_CAPTURE: Final[re.Pattern[str]] = re.compile(r"<\?([A-Za-z_]+)\?>|<.(skip).>|(.+?)")
 REGEX_COMMENT: Final[re.Pattern[str]] = re.compile(r"<#.*?#>")
 REGEX_USE: Final[re.Pattern[str]] = re.compile(r"<!([A-Za-z_]+)!>")
+RETRY_INTERVAL_SECONDS: Final[float] = 0.5
+RETRY_TIMEOUT_SECONDS: Final[float] = 60
 
 
 def decorator_transcript_file_paths() -> list[pathlib.Path]:
@@ -1394,7 +1396,7 @@ def transcript_capture(
             if captures:
                 line = REGEX_USE.sub(lambda m: captures[m.group(1)], line)
             line = REGEX_COMMENT.sub("", line)
-            if line.startswith("$ ") or line.startswith("! ") or line.startswith("* "):
+            if line.startswith(("$ ", "! ", "* ", "~ ")):
                 actual_output = transcript_execute(actual_output, line, script_runner, env)
             elif line == "<.etc.>":
                 actual_output[:] = []
@@ -1411,6 +1413,7 @@ def transcript_execute(
     script_runner: pytest_console_scripts.ScriptRunner,
     env: dict[str, str],
 ) -> list[str]:
+    retry = False
     match line[:1]:
         case "$":
             expected_success = True
@@ -1418,6 +1421,9 @@ def transcript_execute(
             expected_success = False
         case "*":
             expected_success = None
+        case "~":
+            expected_success = True
+            retry = True
         case _:
             pytest.fail(f"Unknown line prefix: {line[:1]!r}")
     command = line[2:]
@@ -1425,6 +1431,12 @@ def transcript_execute(
         pytest.fail(f"Command does not start with 'atr': {command}")
     print(f"Running: {command}")
     result = script_runner.run(shlex.split(command), env=env)
+    # The server finishes some work in queued tasks, so a command that depends on one may be early
+    deadline = time.monotonic() + RETRY_TIMEOUT_SECONDS
+    while retry and (result.returncode != 0) and (time.monotonic() < deadline):
+        time.sleep(RETRY_INTERVAL_SECONDS)
+        print(f"Retrying: {command}")
+        result = script_runner.run(shlex.split(command), env=env)
     if expected_success is not None:
         assert (result.returncode == 0) == expected_success, f"Command {command!r} returned {result.returncode}"
     actual_output[:] = result.stdout.splitlines()
