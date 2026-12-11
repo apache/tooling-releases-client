@@ -67,6 +67,13 @@ class DistributionPlatformValue:
     template_staging_url: str | None = None
     requires_owner_namespace: bool = False
     default_owner_namespace: str | None = None
+    # The checksum algorithms the platform publishes for a version. ATR compares checksums only on
+    # a platform that has some
+    checksum_algorithms: tuple[str, ...] = ()
+
+    @property
+    def has_checksum(self) -> bool:
+        return bool(self.checksum_algorithms)
 
 
 # Enumerations
@@ -77,6 +84,7 @@ class ApprovalAction(enum.StrEnum):
     DELETE = "delete"
     EMAIL_VOTING = "email voting"
     TRUSTED_VOTING = "trusted voting"
+    TRUSTED_VOTING_MANUAL_RESOLUTION = "trusted voting manual resolution"
     UNARCHIVE = "unarchive"
 
 
@@ -134,6 +142,7 @@ class DistributionPlatform(enum.Enum):
         template_url="https://artifacthub.io/api/v1/packages/helm/{owner_namespace}/{package}/{version}",
         template_staging_url="https://staging.artifacthub.io/api/v1/packages/helm/{owner_namespace}/{package}/{version}",
         requires_owner_namespace=True,
+        checksum_algorithms=("sha256",),
     )
     DOCKER_HUB = DistributionPlatformValue(
         name="Docker Hub",
@@ -142,6 +151,7 @@ class DistributionPlatform(enum.Enum):
         # TODO: Need to use staging tags?
         # template_staging_url="https://hub.docker.com/v2/namespaces/{owner_namespace}/repositories/{package}/tags/{version}",
         default_owner_namespace="library",
+        checksum_algorithms=("sha256",),
     )
     # GITHUB = DistributionPlatformValue(
     #     name="GitHub",
@@ -168,6 +178,7 @@ class DistributionPlatform(enum.Enum):
         gh_slug="npm",
         # TODO: Need to parse dist-tags
         template_url="https://registry.npmjs.org/{package}",
+        checksum_algorithms=("sha1", "sha512"),
     )
     NPM_SCOPED = DistributionPlatformValue(
         name="npm (scoped)",
@@ -175,6 +186,7 @@ class DistributionPlatform(enum.Enum):
         # TODO: Need to parse dist-tags
         template_url="https://registry.npmjs.org/@{owner_namespace}/{package}",
         requires_owner_namespace=True,
+        checksum_algorithms=("sha1", "sha512"),
     )
     PYPI = DistributionPlatformValue(
         name="PyPI",
@@ -186,8 +198,10 @@ class DistributionPlatform(enum.Enum):
 
 class DistributionStatus(enum.StrEnum):
     # CHECKING until the platform shows the package, FOUND once it does. IGNORED is a release
-    # manager's decision not to wait for it on this release
+    # manager's decision not to wait for it on this release. DECLARED is a package recorded during
+    # compose on a platform whose staging ATR can't see, which isn't looked for until the vote passes
     CHECKING = "checking"
+    DECLARED = "declared"
     FOUND = "found"
     IGNORED = "ignored"
 
@@ -311,6 +325,7 @@ class TaskType(enum.StrEnum):
     MAINTENANCE = "maintenance"
     MESSAGE_SEND = "message_send"
     METADATA_UPDATE = "metadata_update"
+    METRICS_REPORT = "metrics_report"
     PATHS_CHECK = "paths_check"
     PROTECTION_CHECK = "protection_check"
     QUARANTINE_VALIDATE = "quarantine_validate"
@@ -380,6 +395,8 @@ class TaskType(enum.StrEnum):
                 return "Email send"
             case TaskType.METADATA_UPDATE:
                 return "Metadata update"
+            case TaskType.METRICS_REPORT:
+                return "Metrics report"
             case TaskType.PATHS_CHECK:
                 return "Paths check"
             case TaskType.PROTECTION_CHECK:
@@ -468,6 +485,8 @@ class RecipientAction(enum.StrEnum):
     # Keys under ReleasePolicy.recipient_defaults
     VOTE = "vote"
     ANNOUNCE = "announce"
+    # The result replies to the vote thread, so only its cc and bcc are used
+    VOTE_RESULT = "vote_result"
 
 
 class LifecycleEventType(enum.StrEnum):
@@ -724,6 +743,39 @@ class Banner(sqlmodel.SQLModel, table=True):
     )
 
 
+# DistHeldRelease: Committee
+class DistHeldRelease(sqlmodel.SQLModel, table=True):
+    # A release the dist watcher saw published and couldn't place in a project, kept until a
+    # person says where it belongs. It holds what the watcher read from the commits that published
+    # it, which is all that cataloguing it later needs. The row goes once the release is catalogued
+    id: int | None = sqlmodel.Field(default=None, primary_key=True)
+    # Where it was published, as the watcher reads it: the top-level dist directory, or a
+    # podling's own under the Incubator
+    area: str = sqlmodel.Field()
+    # The committee asked to say where it belongs, which starts as the area's own. Null leaves it
+    # to the admins: no committee has that key, or the committee said it isn't theirs
+    committee_key: str | None = sqlmodel.Field(default=None, foreign_key="committee.key")
+    # The product name the path gave; null for a release of the area's main product
+    subproject: str | None = sqlmodel.Field(default=None)
+    # The version as dist writes it
+    version: str = sqlmodel.Field()
+    # The release's files as paths under the release root
+    files: list[str] = sqlmodel.Field(
+        default_factory=list, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
+    )
+    # When the commit that published it was made
+    released: datetime.datetime = sqlmodel.Field(sa_column=sqlalchemy.Column(UTCDateTime, nullable=False))
+    # When it left dist, by the rule that archives a catalogued release; null while it is on
+    # dist. A release that has left keeps waiting, and is filed as an archived one
+    archived: datetime.datetime | None = sqlmodel.Field(
+        default=None, sa_column=sqlalchemy.Column(UTCDateTime, nullable=True)
+    )
+    created: datetime.datetime = sqlmodel.Field(
+        default_factory=lambda: datetime.datetime.now(datetime.UTC),
+        sa_column=sqlalchemy.Column(UTCDateTime, nullable=False),
+    )
+
+
 # DistRule:
 class DistRule(sqlmodel.SQLModel, table=True):
     # One tunable the dist watcher's decomposer reads. The kind says how to read the row;
@@ -820,6 +872,14 @@ class KeyLink(sqlmodel.SQLModel, table=True):
         default=None,
         sa_column=sqlalchemy.Column(UTCDateTime),
     )
+
+
+# MailingList:
+class MailingList(sqlmodel.SQLModel, table=True):
+    # A public mailing list, as lists.apache.org reports it, such as dev at tomcat.apache.org.
+    # Private lists aren't reported
+    domain: str = sqlmodel.Field(primary_key=True, **example("tomcat.apache.org"))
+    label: str = sqlmodel.Field(primary_key=True, **example("dev"))
 
 
 # Notification:
@@ -970,6 +1030,11 @@ class Task(sqlmodel.SQLModel, table=True):
     version_key: str | None = sqlmodel.Field(default=None, index=True)
     revision_number: str | None = sqlmodel.Field(default=None, index=True)
     primary_rel_path: str | None = sqlmodel.Field(default=None, index=True)
+
+    @pydantic.field_serializer("task_args", when_used="json")
+    def serialise_task_args(self, value: Any) -> Any:
+        # The args can hold safe-typed values, which Pydantic can't encode alone
+        return _safe_json_encode(value)
 
     def model_post_init(self, _context):
         if isinstance(self.task_type, str):
@@ -1139,6 +1204,9 @@ class Committee(sqlmodel.SQLModel, table=True):
     is_podling: bool = sqlmodel.Field(default=False)
     keys_mode: KeysMode = sqlmodel.Field(default=KeysMode.REFLECT)
     vote_mode: VoteMode | None = sqlmodel.Field(default=None)
+    automatic_vote_resolution: bool | None = sqlmodel.Field(default=None, exclude=True)
+    # The committee's public lists that a release can be announced on: its dev, user, announce
+    # and general lists. The metadata update keeps them current
     mail_addresses: list[str] = sqlmodel.Field(
         default_factory=list, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
     )
@@ -1157,6 +1225,9 @@ class Committee(sqlmodel.SQLModel, table=True):
     # True once the PMC has been through the projects and releases we seeded for them.
     # Until then the catalogue says as much, because nobody who would know has checked it
     catalog_reviewed: bool = sqlmodel.Field(default=False)
+    # The domain the committee's mailing lists are on, as Whimsy gives it. Most are on
+    # <key>.apache.org, but some aren't, such as httpcomponents on hc.apache.org
+    mail_domain: str | None = sqlmodel.Field(default=None, **example("hc.apache.org"))
     # True when the PMC allows GitHub Actions workflows in its projects' repositories to upload
     # to drafts. Uploads also need an automated release signing key, so this alone isn't enough.
     # Kept out of serialised output, as the API returns whole committee rows
@@ -1209,10 +1280,19 @@ class Committee(sqlmodel.SQLModel, table=True):
     update_type: UpdateType = sqlmodel.Field(default=UpdateType.MANUAL, **example(UpdateType.MANUAL))
 
     @property
+    def list_domain(self) -> str:
+        """The domain the committee's mailing lists are on."""
+        return self.mail_domain or f"{self.key}.apache.org"
+
+    @property
     def display_name(self) -> str:
         """Get the display name for the committee."""
         name = self.name or self.key.title()
         return f"{name} (Incubating)" if self.is_podling else name
+
+    @property
+    def effective_automatic_vote_resolution(self) -> bool:
+        return (self.effective_vote_mode == VoteMode.TRUSTED) and (self.automatic_vote_resolution is True)
 
     @property
     def effective_vote_mode(self) -> VoteMode:
@@ -1233,8 +1313,288 @@ def see_also(arg: Any) -> None:
     pass
 
 
+class PolicySettings:
+    """Release settings as they are read: the values on a release policy, with a default for each one left unset.
+
+    A class with a release policy and a committee reads its settings through these. Project is one,
+    and so is the settings object for one cycle of a project.
+    """
+
+    if TYPE_CHECKING:
+        committee: "Committee | None"
+        release_policy: "ReleasePolicy | None"
+
+    @property
+    def policy_announce_release_default(self) -> str:
+        template = """\
+The Apache {{COMMITTEE}} project team is pleased to announce the
+release of {{PROJECT_NAME}} {{VERSION}}.
+
+This is a stable release available for production use.
+
+Downloads are available from the following URL:
+
+{{DOWNLOAD_URL}}
+{{PODLING_DISCLAIMER}}
+On behalf of the Apache {{COMMITTEE}} project team,
+
+{{YOUR_FULL_NAME}} ({{YOUR_ASF_ID}})
+"""
+        if self.committee and self.committee.is_podling:
+            return template
+        return template.replace("{{PODLING_DISCLAIMER}}\n", "\n")
+
+    @property
+    def policy_announce_release_subject_default(self) -> str:
+        return "[ANNOUNCE] {{PROJECT_NAME}} {{VERSION}} released"
+
+    @property
+    def policy_start_vote_default(self) -> str:
+        return """Hello {{COMMITTEE}},
+
+I'd like to call a vote on releasing the following artifacts as
+Apache {{PROJECT_NAME}} {{VERSION}}. This vote is being conducted using
+the Apache Trusted Releases (ATR) platform.
+
+The page of the release candidate from ATR revision {{REVISION}},
+which includes downloads, can be found at:
+
+  {{REVIEW_URL}}
+
+The file manifest for ATR revision {{REVISION}}, including file digests,
+can be found at:
+
+  {{MANIFEST_URL}}
+
+The release artifacts are signed with one or more OpenPGP keys from:
+
+  {{KEYS_FILE}}
+{{FIRST_ROUND_THREAD}}
+Please review the release candidate and vote accordingly.
+
+[ ] +1 Release this package
+[ ] +0 Abstain
+[ ] -1 Do not release this package (please provide specific comments)
+
+{{VOTE_INSTRUCTIONS}}
+
+The vote is open for {{DURATION}} hours.
+
+{{RELEASE_CHECKLIST}}
+Thanks,
+{{YOUR_FULL_NAME}} ({{YOUR_ASF_ID}})
+"""
+
+    @property
+    def policy_start_vote_subject_default(self) -> str:
+        return "[VOTE] Release {{PROJECT_NAME}} {{VERSION}}"
+
+    @property
+    def policy_finish_vote_default(self) -> str:
+        return """Dear {{COMMITTEE}} participants,
+
+The vote on {{PROJECT_NAME}} {{VERSION}} {{OUTCOME}}.
+
+{{ATR_TALLY}}
+
+Thank you for your participation.
+
+Sincerely,
+{{YOUR_FULL_NAME}} ({{YOUR_ASF_ID}})
+"""
+
+    @property
+    def policy_default_min_hours(self) -> int:
+        return 72
+
+    @property
+    def policy_announce_release_subject(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.announce_release_subject == ""):
+            return self.policy_announce_release_subject_default
+        return policy.announce_release_subject
+
+    @property
+    def policy_announce_release_template_url(self) -> str:
+        if (policy := self.release_policy) is None:
+            return ""
+        return policy.announce_release_template_url
+
+    @property
+    def policy_announce_release_template(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.announce_release_template == ""):
+            return self.policy_announce_release_default
+        return policy.announce_release_template
+
+    def policy_recipients(self, action: RecipientAction) -> tuple[str, list[str], list[str]]:
+        # Raw stored defaults for an action; empty when nothing has been set.
+        policy = self.release_policy
+        entry: dict[str, Any] = {}
+        if policy is not None:
+            entry = policy.recipient_defaults.get(action.value) or {}
+        # Read in lower case, as they are stored now, so an older entry with capitals reads the same
+        to = str(entry.get("to") or "").lower()
+        cc = [str(address).lower() for address in (entry.get("cc") or [])]
+        bcc = [str(address).lower() for address in (entry.get("bcc") or [])]
+        return to, cc, bcc
+
+    @property
+    def policy_vote_mode(self) -> VoteMode:
+        if self.committee is None:
+            return VoteMode.EMAIL
+        return self.committee.effective_vote_mode
+
+    @property
+    def policy_automatic_vote_resolution(self) -> bool:
+        if self.committee is None:
+            return False
+        return self.committee.effective_automatic_vote_resolution
+
+    @property
+    def policy_min_hours(self) -> int:
+        if ((policy := self.release_policy) is None) or (policy.min_hours is None):
+            # TODO: Not sure what the default should be
+            return self.policy_default_min_hours
+        return policy.min_hours
+
+    @property
+    def policy_download_path_suffix(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.download_path_suffix == ""):
+            return ""
+        return policy.download_path_suffix
+
+    @property
+    def policy_release_checklist(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.release_checklist == ""):
+            return ""
+        return policy.release_checklist
+
+    @property
+    def policy_vote_comment_template_url(self) -> str:
+        if (policy := self.release_policy) is None:
+            return ""
+        return policy.vote_comment_template_url
+
+    @property
+    def policy_vote_comment_template(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.vote_comment_template == ""):
+            return ""
+        return policy.vote_comment_template
+
+    @property
+    def policy_start_vote_subject(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.start_vote_subject == ""):
+            return self.policy_start_vote_subject_default
+        return policy.start_vote_subject
+
+    @property
+    def policy_start_vote_template_url(self) -> str:
+        if (policy := self.release_policy) is None:
+            return ""
+        return policy.start_vote_template_url
+
+    @property
+    def policy_start_vote_template(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.start_vote_template == ""):
+            return self.policy_start_vote_default
+        return policy.start_vote_template
+
+    @property
+    def policy_finish_vote_template_url(self) -> str:
+        if (policy := self.release_policy) is None:
+            return ""
+        return policy.finish_vote_template_url
+
+    @property
+    def policy_finish_vote_template(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.finish_vote_template == ""):
+            return self.policy_finish_vote_default
+        return policy.finish_vote_template
+
+    @property
+    def policy_binary_artifact_paths(self) -> list[str]:
+        if (policy := self.release_policy) is None:
+            return []
+        # TODO: The type of policy.binary_artifact_paths is list[str]
+        # But the production server has None values
+        return policy.binary_artifact_paths or []
+
+    @property
+    def policy_source_artifact_paths(self) -> list[str]:
+        if (policy := self.release_policy) is None:
+            return []
+        # TODO: The type of policy.source_artifact_paths is list[str]
+        # But the production server has None values
+        return policy.source_artifact_paths or []
+
+    @property
+    def policy_license_check_mode(self) -> LicenseCheckMode:
+        if (policy := self.release_policy) is None:
+            return LicenseCheckMode.BOTH
+        return policy.license_check_mode
+
+    @property
+    def policy_source_excludes_lightweight(self) -> list[str]:
+        if (policy := self.release_policy) is None:
+            return []
+        return policy.source_excludes_lightweight or []
+
+    @property
+    def policy_source_excludes_rat(self) -> list[str]:
+        if (policy := self.release_policy) is None:
+            return []
+        return policy.source_excludes_rat or []
+
+    @property
+    def policy_rat_excludes_url(self) -> str:
+        if (policy := self.release_policy) is None:
+            return ""
+        return policy.rat_excludes_url or ""
+
+    @property
+    def policy_tagging_spec(self) -> dict[str, Any] | None:
+        if (policy := self.release_policy) is None:
+            return None
+        return policy.file_tag_mappings
+
+    @property
+    def policy_github_repository_name(self) -> str:
+        if (policy := self.release_policy) is None:
+            return ""
+        return policy.github_repository_name
+
+    @property
+    def policy_file_tag_mappings(self) -> dict[str, Any]:
+        if (policy := self.release_policy) is None:
+            return {}
+        return policy.file_tag_mappings or {}
+
+    @property
+    def policy_github_vote_workflow_path(self) -> list[str]:
+        if (policy := self.release_policy) is None:
+            return []
+        return policy.github_vote_workflow_path or []
+
+    @property
+    def policy_github_finish_workflow_path(self) -> list[str]:
+        if (policy := self.release_policy) is None:
+            return []
+        return policy.github_finish_workflow_path or []
+
+    @property
+    def policy_auto_archive_prior_release(self) -> bool:
+        if (policy := self.release_policy) is None:
+            return False
+        return policy.auto_archive_prior_release
+
+    @property
+    def policy_require_version_in_filenames(self) -> bool:
+        if (policy := self.release_policy) is None:
+            return False
+        return policy.require_version_in_filenames
+
+
 # Project: Project Committee Release DistributionChannel ReleasePolicy
-class Project(sqlmodel.SQLModel, table=True):
+class Project(sqlmodel.SQLModel, PolicySettings, table=True):
     key: str = sqlmodel.Field(primary_key=True, unique=True, **example("example"))
     # TODO: Ideally full_name would be unique for str only, but that's complex
     # We always include "Apache" in the full_name
@@ -1403,268 +1763,6 @@ class Project(sqlmodel.SQLModel, table=True):
             return name.removeprefix("Apache Software Foundation ")
         return name.removeprefix("Apache ")
 
-    @property
-    def policy_announce_release_default(self) -> str:
-        template = """\
-The Apache {{COMMITTEE}} project team is pleased to announce the
-release of {{PROJECT_NAME}} {{VERSION}}.
-
-This is a stable release available for production use.
-
-Downloads are available from the following URL:
-
-{{DOWNLOAD_URL}}
-{{PODLING_DISCLAIMER}}
-On behalf of the Apache {{COMMITTEE}} project team,
-
-{{YOUR_FULL_NAME}} ({{YOUR_ASF_ID}})
-"""
-        if self.committee and self.committee.is_podling:
-            return template
-        return template.replace("{{PODLING_DISCLAIMER}}\n", "\n")
-
-    @property
-    def policy_announce_release_subject_default(self) -> str:
-        return "[ANNOUNCE] {{PROJECT_NAME}} {{VERSION}} released"
-
-    @property
-    def policy_start_vote_default(self) -> str:
-        return """Hello {{COMMITTEE}},
-
-I'd like to call a vote on releasing the following artifacts as
-Apache {{PROJECT_NAME}} {{VERSION}}. This vote is being conducted using a
-Beta version of the Apache Trusted Releases (ATR) platform.
-Please report any bugs or issues to the ASF Tooling team.
-
-The page of the release candidate from ATR revision {{REVISION}},
-which includes downloads, can be found at:
-
-  {{REVIEW_URL}}
-
-The file manifest for ATR revision {{REVISION}}, including file digests,
-can be found at:
-
-  {{MANIFEST_URL}}
-
-The release artifacts are signed with one or more OpenPGP keys from:
-
-  {{KEYS_FILE}}
-{{COMMIT_PARAGRAPH}}{{FIRST_ROUND_THREAD}}
-Please review the release candidate and vote accordingly.
-
-[ ] +1 Release this package
-[ ] +0 Abstain
-[ ] -1 Do not release this package (please provide specific comments)
-
-{{VOTE_INSTRUCTIONS}}
-
-The vote is open for {{DURATION}} hours.
-
-{{RELEASE_CHECKLIST}}
-Thanks,
-{{YOUR_FULL_NAME}} ({{YOUR_ASF_ID}})
-"""
-
-    @property
-    def policy_start_vote_subject_default(self) -> str:
-        return "[VOTE] Release {{PROJECT_NAME}} {{VERSION}}"
-
-    @property
-    def policy_finish_vote_default(self) -> str:
-        return """Dear {{COMMITTEE}} participants,
-
-The vote on {{PROJECT_NAME}} {{VERSION}} {{OUTCOME}}.
-
-{{ATR_TALLY}}
-
-Thank you for your participation.
-
-Sincerely,
-{{YOUR_FULL_NAME}} ({{YOUR_ASF_ID}})
-"""
-
-    @property
-    def policy_default_min_hours(self) -> int:
-        return 72
-
-    @property
-    def policy_announce_release_subject(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.announce_release_subject == ""):
-            return self.policy_announce_release_subject_default
-        return policy.announce_release_subject
-
-    @property
-    def policy_announce_release_template_url(self) -> str:
-        if (policy := self.release_policy) is None:
-            return ""
-        return policy.announce_release_template_url
-
-    @property
-    def policy_announce_release_template(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.announce_release_template == ""):
-            return self.policy_announce_release_default
-        return policy.announce_release_template
-
-    def policy_recipients(self, action: RecipientAction) -> tuple[str, list[str], list[str]]:
-        # Raw stored defaults for an action; empty when nothing has been set.
-        policy = self.release_policy
-        entry: dict[str, Any] = {}
-        if policy is not None:
-            entry = policy.recipient_defaults.get(action.value) or {}
-        to = entry.get("to") or ""
-        cc = [str(address) for address in (entry.get("cc") or [])]
-        bcc = [str(address) for address in (entry.get("bcc") or [])]
-        return to, cc, bcc
-
-    @property
-    def policy_vote_mode(self) -> VoteMode:
-        if self.committee is None:
-            return VoteMode.EMAIL
-        return self.committee.effective_vote_mode
-
-    @property
-    def policy_min_hours(self) -> int:
-        if ((policy := self.release_policy) is None) or (policy.min_hours is None):
-            # TODO: Not sure what the default should be
-            return self.policy_default_min_hours
-        return policy.min_hours
-
-    @property
-    def policy_download_path_suffix(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.download_path_suffix == ""):
-            return ""
-        return policy.download_path_suffix
-
-    @property
-    def policy_release_checklist(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.release_checklist == ""):
-            return ""
-        return policy.release_checklist
-
-    @property
-    def policy_vote_comment_template_url(self) -> str:
-        if (policy := self.release_policy) is None:
-            return ""
-        return policy.vote_comment_template_url
-
-    @property
-    def policy_vote_comment_template(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.vote_comment_template == ""):
-            return ""
-        return policy.vote_comment_template
-
-    @property
-    def policy_start_vote_subject(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.start_vote_subject == ""):
-            return self.policy_start_vote_subject_default
-        return policy.start_vote_subject
-
-    @property
-    def policy_start_vote_template_url(self) -> str:
-        if (policy := self.release_policy) is None:
-            return ""
-        return policy.start_vote_template_url
-
-    @property
-    def policy_start_vote_template(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.start_vote_template == ""):
-            return self.policy_start_vote_default
-        return policy.start_vote_template
-
-    @property
-    def policy_finish_vote_template_url(self) -> str:
-        if (policy := self.release_policy) is None:
-            return ""
-        return policy.finish_vote_template_url
-
-    @property
-    def policy_finish_vote_template(self) -> str:
-        if ((policy := self.release_policy) is None) or (policy.finish_vote_template == ""):
-            return self.policy_finish_vote_default
-        return policy.finish_vote_template
-
-    @property
-    def policy_binary_artifact_paths(self) -> list[str]:
-        if (policy := self.release_policy) is None:
-            return []
-        # TODO: The type of policy.binary_artifact_paths is list[str]
-        # But the production server has None values
-        return policy.binary_artifact_paths or []
-
-    @property
-    def policy_source_artifact_paths(self) -> list[str]:
-        if (policy := self.release_policy) is None:
-            return []
-        # TODO: The type of policy.source_artifact_paths is list[str]
-        # But the production server has None values
-        return policy.source_artifact_paths or []
-
-    @property
-    def policy_license_check_mode(self) -> LicenseCheckMode:
-        if (policy := self.release_policy) is None:
-            return LicenseCheckMode.BOTH
-        return policy.license_check_mode
-
-    @property
-    def policy_source_excludes_lightweight(self) -> list[str]:
-        if (policy := self.release_policy) is None:
-            return []
-        return policy.source_excludes_lightweight or []
-
-    @property
-    def policy_source_excludes_rat(self) -> list[str]:
-        if (policy := self.release_policy) is None:
-            return []
-        return policy.source_excludes_rat or []
-
-    @property
-    def policy_rat_excludes_url(self) -> str:
-        if (policy := self.release_policy) is None:
-            return ""
-        return policy.rat_excludes_url or ""
-
-    @property
-    def policy_tagging_spec(self) -> dict[str, Any] | None:
-        if (policy := self.release_policy) is None:
-            return None
-        return policy.file_tag_mappings
-
-    @property
-    def policy_github_repository_name(self) -> str:
-        if (policy := self.release_policy) is None:
-            return ""
-        return policy.github_repository_name
-
-    @property
-    def policy_file_tag_mappings(self) -> dict[str, Any]:
-        if (policy := self.release_policy) is None:
-            return {}
-        return policy.file_tag_mappings or {}
-
-    @property
-    def policy_github_vote_workflow_path(self) -> list[str]:
-        if (policy := self.release_policy) is None:
-            return []
-        return policy.github_vote_workflow_path or []
-
-    @property
-    def policy_github_finish_workflow_path(self) -> list[str]:
-        if (policy := self.release_policy) is None:
-            return []
-        return policy.github_finish_workflow_path or []
-
-    @property
-    def policy_auto_archive_prior_release(self) -> bool:
-        if (policy := self.release_policy) is None:
-            return False
-        return policy.auto_archive_prior_release
-
-    @property
-    def policy_require_version_in_filenames(self) -> bool:
-        if (policy := self.release_policy) is None:
-            return False
-        return policy.require_version_in_filenames
-
 
 # ProjectCycle: Project Release
 class ProjectCycle(sqlmodel.SQLModel, table=True):
@@ -1725,6 +1823,101 @@ class ProjectCycle(sqlmodel.SQLModel, table=True):
     releases: list["Release"] = sqlmodel.Relationship(back_populates="cycle")
 
     __table_args__ = (sqlmodel.UniqueConstraint("project_key", "cycle", name="unique_project_cycle"),)
+
+
+# The release policy fields that a cycle can have its own value for. The rest apply to every cycle
+CYCLE_OVERRIDE_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "announce_release_subject",
+        "announce_release_template",
+        "announce_release_template_url",
+        "auto_archive_prior_release",
+        "download_path_suffix",
+        "finish_vote_template",
+        "finish_vote_template_url",
+        "license_check_mode",
+        "min_hours",
+        "rat_excludes_url",
+        "recipient_defaults",
+        "release_checklist",
+        "source_excludes_lightweight",
+        "source_excludes_rat",
+        "start_vote_subject",
+        "start_vote_template",
+        "start_vote_template_url",
+        "vote_comment_template",
+        "vote_comment_template_url",
+    }
+)
+
+
+# CycleOverrides: Project
+class CycleOverrides(sqlmodel.SQLModel, table=True):
+    """The release settings that differ for one cycle of a project.
+
+    A row is keyed by the cycle's text, the first capture of the project's `cycle_match`, and not
+    by a ProjectCycle row. It stays with that text when the pattern changes, and applies to
+    nothing while no release is in a cycle of that text.
+    """
+
+    project_key: str = sqlmodel.Field(foreign_key="project.key", ondelete="CASCADE", primary_key=True, index=True)
+    cycle: str = sqlmodel.Field(primary_key=True, **example("10.1"))
+    # Only the settings that differ, keyed by ReleasePolicy column, each with the value that column
+    # would have. recipient_defaults has only the actions that differ
+    settings: dict[str, Any] = sqlmodel.Field(
+        default_factory=dict, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
+    )
+
+    updated: datetime.datetime | None = sqlmodel.Field(default=None, sa_column=sqlalchemy.Column(UTCDateTime))
+    updated_by: str | None = sqlmodel.Field(default=None)
+    update_type: UpdateType = sqlmodel.Field(default=UpdateType.MANUAL, **example(UpdateType.MANUAL))
+
+    @property
+    def override_count(self) -> int:
+        """How many settings the cycle overrides, counting each recipient action separately."""
+        others = [field for field in self.settings if field != "recipient_defaults"]
+        return len(others) + len(self.settings.get("recipient_defaults") or {})
+
+    @property
+    def updated_by_display(self) -> str:
+        """Who or what last updated the overrides, for display."""
+        match self.update_type:
+            case UpdateType.BOOTSTRAP:
+                return "bootstrap"
+            case UpdateType.ASFYAML:
+                return ".asf.yaml"
+            case UpdateType.ASFYAML_FULL:
+                return ".asf.yaml (full)"
+            case UpdateType.MANUAL:
+                return self.updated_by or "unknown"
+
+    def applied_to(self, policy: "ReleasePolicy | None") -> "ReleasePolicy":
+        """A copy of the project's policy with these overrides in place. The copy is never stored."""
+        effective = policy.duplicate() if (policy is not None) else ReleasePolicy()
+        # A revision stores the policy its checks ran with, and reads it back as a ReleasePolicy, which needs the id
+        if policy is not None:
+            effective.id = policy.id
+        for field, value in self.settings.items():
+            if field not in CYCLE_OVERRIDE_FIELDS:
+                continue
+            if field == "recipient_defaults":
+                effective.recipient_defaults = {**effective.recipient_defaults, **value}
+            elif field == "license_check_mode":
+                effective.license_check_mode = LicenseCheckMode(value)
+            else:
+                setattr(effective, field, value)
+        return effective
+
+    def mark_updated(self, *, by: str, update_type: UpdateType) -> None:
+        self.updated = datetime.datetime.now(datetime.UTC)
+        self.updated_by = by
+        self.update_type = update_type
+
+    def overrides(self, field: str, action: "RecipientAction | None" = None) -> bool:
+        """Whether the cycle sets this release policy field itself, or the recipients of this action."""
+        if action is not None:
+            return action.value in (self.settings.get("recipient_defaults") or {})
+        return field in self.settings
 
 
 # Release: Project ReleasePolicy Revision CheckResult
@@ -2083,6 +2276,7 @@ class BallotPaper(sqlmodel.SQLModel, table=True):
 
     vote_seq: int
     vote_round: int | None = None
+    vote_mode: VoteMode
     voter_asf_uid: str
     voter_fullname: str
     choice: VoteChoice
@@ -2202,6 +2396,12 @@ class Distribution(sqlmodel.SQLModel, table=True):
     upload_date: datetime.datetime | None = sqlmodel.Field(default=None)
     api_url: str | None = sqlmodel.Field(default=None)
     web_url: str | None = sqlmodel.Field(default=None)
+    # The address of the staging repository the row was recorded from, which is None for a row
+    # recorded one package at a time
+    staging_repository: str | None = sqlmodel.Field(default=None)
+    # The checksum the platform must publish for the version before it is marked as found, as
+    # algorithm:hex
+    checksum: str | None = sqlmodel.Field(default=None)
     created_by: str | None = sqlmodel.Field(default=None)
     # The API response can be huge, e.g. from npm
     # So we do not store it in the database
@@ -2214,9 +2414,10 @@ class Distribution(sqlmodel.SQLModel, table=True):
         return distribution.Data(
             platform=self.platform,
             owner_namespace=safe.OwnerNamespace(self.owner_namespace) if self.owner_namespace else None,
-            package=safe.Alphanumeric(self.package),
+            package=safe.PackageName(self.package),
             version=safe.VersionKey(self.version),
             details=details,
+            checksum=safe.Checksum(self.checksum) if self.checksum else None,
         )
 
     @property
@@ -2242,7 +2443,7 @@ class Distribution(sqlmodel.SQLModel, table=True):
     @property
     def is_staged(self) -> bool:
         """True for a distribution found on staging, and not since found as a release."""
-        return self.staging and (self.upload_date is not None)
+        return self.staging and ((self.upload_date is not None) or (self.staging_repository is not None))
 
     @property
     def safe_release_key(self) -> safe.ReleaseKey:
@@ -2528,7 +2729,7 @@ class Artifact(sqlmodel.SQLModel, table=True):
 # ReleasePolicy: Project
 class ReleasePolicy(sqlmodel.SQLModel, table=True):
     id: int = sqlmodel.Field(default=None, primary_key=True)
-    # Default email recipients per action, keyed by action ("vote", "announce").
+    # Default email recipients per action, keyed by action ("vote", "announce", "vote_result").
     # Each entry is {"to": str, "cc": list[str], "bcc": list[str]}. Stored values
     # are advisory: any address that isn't permitted at send time is dropped.
     recipient_defaults: dict[str, Any] = sqlmodel.Field(

@@ -26,11 +26,15 @@ import pydantic
 
 _ALPHANUM: Final = frozenset(string.ascii_letters + string.digits + "-")
 _HEX_LOWER: Final = frozenset(string.hexdigits.lower())
+_CHECKSUM_CHARS: Final = frozenset(string.ascii_lowercase + string.digits + ":")
+# The length of each algorithm's digest in hexadecimal
+_CHECKSUM_DIGEST_LENGTHS: Final[dict[str, int]] = {"sha1": 40, "sha256": 64, "sha512": 128}
 _PROJECT_CHARS: Final = _ALPHANUM
 _ASF_UID_CHARS: Final = frozenset(string.ascii_lowercase + string.digits + "-_")
 _NUMERIC: Final = frozenset(string.digits)
 _PATH_CHARS: Final = frozenset(string.ascii_letters + string.digits + "-._+~/()")
 _OWNER_NAMESPACE_CHARS: Final = _ALPHANUM | frozenset(".")
+_PACKAGE_NAME_CHARS: Final = _ALPHANUM | frozenset("._")
 _VERSION_CHARS: Final = _ALPHANUM | frozenset(".+")
 
 MAX_VERSION_LENGTH: Final[int] = 128
@@ -193,6 +197,18 @@ class OwnerNamespace(SafeType):
         return _OWNER_NAMESPACE_CHARS
 
 
+class PackageName(SafeType):
+    """A package name on a third-party distribution platform, such as log4j-1.2-api or kafka_2.13."""
+
+    @classmethod
+    def _valid_chars(cls) -> frozenset[str]:
+        return _PACKAGE_NAME_CHARS
+
+    def _additional_validations(self, value: str) -> None:
+        if value in {".", ".."}:
+            raise ValueError("A package name cannot be . or ..")
+
+
 class AsfUid(SafeType):
     """An ASF user ID validated to contain only lowercase letters, digits, hyphens, and underscores."""
 
@@ -205,6 +221,27 @@ class AsfUid(SafeType):
             raise ValueError("ASF UID must be at least 3 characters")
         if value[0] not in string.ascii_lowercase:
             raise ValueError("ASF UID must start with a lowercase letter")
+
+
+class Checksum(SafeType):
+    """A checksum written as its algorithm, a colon and the lowercase hexadecimal digest."""
+
+    @classmethod
+    def _valid_chars(cls) -> frozenset[str]:
+        return _CHECKSUM_CHARS
+
+    @property
+    def algorithm(self) -> str:
+        return self._value.partition(":")[0]
+
+    def _additional_validations(self, value: str) -> None:
+        algorithm, colon, digest = value.partition(":")
+        if (not colon) or (algorithm not in _CHECKSUM_DIGEST_LENGTHS):
+            names = ", ".join(_CHECKSUM_DIGEST_LENGTHS)
+            raise ValueError(f"A checksum must start with its algorithm and a colon. The algorithm is one of {names}")
+        length = _CHECKSUM_DIGEST_LENGTHS[algorithm]
+        if (len(digest) != length) or (set(digest) - _HEX_LOWER):
+            raise ValueError(f"A {algorithm} checksum must be {length} hexadecimal characters after the colon")
 
 
 class CommitHash(SafeType):
@@ -347,7 +384,7 @@ def _empty_to_none(v: object) -> object:
 
 
 def _lower_or_none(v: object) -> object:
-    """Fold a commit hash to lowercase, treating a blank string as absent."""
+    """Fold a commit hash or checksum to lowercase, treating a blank string as absent."""
     if isinstance(v, str):
         stripped = v.strip().lower()
         return stripped or None
@@ -367,6 +404,11 @@ def _strip_slashes_or_none(v: object) -> object:
 type OptionalAlphanumeric = Annotated[
     Alphanumeric | None,
     pydantic.BeforeValidator(_strip_slashes_or_none),
+]
+
+type OptionalChecksum = Annotated[
+    Checksum | None,
+    pydantic.BeforeValidator(_lower_or_none),
 ]
 
 type OptionalCommitHash = Annotated[

@@ -71,7 +71,7 @@ class DistributionWorkflow(schema.Strict):
     """Arguments for the task to start a GitHub Actions distribution workflow."""
 
     namespace: str = schema.description("Namespace to distribute to")
-    package: safe.Alphanumeric = schema.description("Package to distribute")
+    package: safe.PackageName = schema.description("Package to distribute")
     version: safe.VersionKey = schema.description("Version to distribute")
     staging: bool = schema.description("Whether this is a staging distribution")
     project_key: safe.ProjectKey = schema.description("Project key in ATR")
@@ -176,6 +176,13 @@ class MaintenanceArgs(schema.Strict):
     """Arguments for the task to perform scheduled maintenance."""
 
     asf_uid: str = schema.description("The ASF UID of the user triggering the maintenance")
+    next_schedule_seconds: int = pydantic.Field(default=0, description="The next scheduled time")
+
+
+class MetricsReport(schema.Strict):
+    """Arguments for the task to compute and publish the metrics report."""
+
+    asf_uid: str = schema.description("The ASF UID of the user triggering the report")
     next_schedule_seconds: int = pydantic.Field(default=0, description="The next scheduled time")
 
 

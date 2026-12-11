@@ -517,24 +517,29 @@ def app_distribution_record(
     distribution_package: str,
     distribution_version: str,
     staging: bool = False,
+    checksum: str | None = None,
 ) -> None:
     if not distribution_owner_namespace or distribution_owner_namespace == "None":
         distribution_owner_namespace = None
     if platform not in models.sql.DistributionPlatform.__members__:
         show.error_and_exit(f"Invalid platform: {platform}")
     platform_member = models.sql.DistributionPlatform[platform]
-    distribution_record_args = models.api.DistributionRecordArgs(
-        project=models.safe.ProjectKey(project),
-        version=models.safe.VersionKey(version),
-        platform=platform_member,
-        distribution_owner_namespace=models.safe.OwnerNamespace(distribution_owner_namespace)
-        if distribution_owner_namespace
-        else None,
-        distribution_package=models.safe.Alphanumeric(distribution_package),
-        distribution_version=models.safe.VersionKey(distribution_version),
-        staging=staging,
-        details=False,
-    )
+    try:
+        distribution_record_args = models.api.DistributionRecordArgs(
+            project=models.safe.ProjectKey(project),
+            version=models.safe.VersionKey(version),
+            platform=platform_member,
+            distribution_owner_namespace=models.safe.OwnerNamespace(distribution_owner_namespace)
+            if distribution_owner_namespace
+            else None,
+            distribution_package=models.safe.PackageName(distribution_package),
+            distribution_version=models.safe.VersionKey(distribution_version),
+            distribution_checksum=checksum_or_none(checksum),
+            staging=staging,
+            details=False,
+        )
+    except ValueError as e:
+        show.error_and_exit(str(e))
     distribution_record = api.distribution_record(distribution_record_args)
     if not distribution_record.success:
         show.error_and_exit("Failed to record distribution.")
@@ -547,7 +552,8 @@ def app_distribution_list(project: str, version: str, /) -> None:
     for d in result.distributions:
         staging = " (staging)" if d.staging else ""
         pending = " (pending)" if d.pending else ""
-        print(f"{d.platform} {d.owner_namespace or '-'}/{d.package}@{d.version}{staging}{pending}")
+        checksum = f" {d.checksum}" if d.checksum else ""
+        print(f"{d.platform} {d.owner_namespace or '-'}/{d.package}@{d.version}{staging}{pending}{checksum}")
 
 
 @APP.command(name="docs", help="Show comprehensive CLI documentation in Markdown.")
@@ -1291,6 +1297,12 @@ def committee_key_check(project: str, fingerprint: str) -> None:
             f'Key {fingerprint.upper()} is not registered for the "{committee_key}" committee.'
             ' Associate it using "atr key add".'
         )
+
+
+def checksum_or_none(checksum: str | None) -> models.safe.Checksum | None:
+    # The server only accepts a lowercase digest, and a blank checksum means none was given
+    folded = (checksum or "").strip().lower()
+    return models.safe.Checksum(folded) if folded else None
 
 
 def commit_hash(commit: str) -> models.safe.CommitHash:

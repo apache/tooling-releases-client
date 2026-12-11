@@ -1167,7 +1167,112 @@ def test_app_distribution_record_staging(
                 "distribution_owner_namespace": None,
                 "distribution_package": "react",
                 "distribution_version": "18.2.0",
+                "distribution_checksum": None,
                 "staging": staging,
+                "details": False,
+            },
+        )
+
+
+def test_app_distribution_record_with_a_checksum(fixture_config_env: pathlib.Path) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}})
+    record_url = "https://example.invalid/api/distribution/record"
+    digest = "555BD98592883255FA00DE14F1151A917B5D77D5"
+    args = ["record", "test-project", "2.3.1", "NPM", "None", "react", "18.2.0", "--checksum", f"sha1:{digest}"]
+
+    with aioresponses.aioresponses() as mock:
+        mock.post(record_url, payload={"endpoint": "/distribution/record", "success": True})
+        client.APP_DISTRIBUTION(args, result_action="return_value")
+        mock.assert_called_once_with(
+            record_url,
+            method="POST",
+            args_to_match=["json"],
+            json={
+                "project": "test-project",
+                "version": "2.3.1",
+                "platform": "NPM",
+                "distribution_owner_namespace": None,
+                "distribution_package": "react",
+                "distribution_version": "18.2.0",
+                "distribution_checksum": f"sha1:{digest.lower()}",
+                "staging": False,
+                "details": False,
+            },
+        )
+
+
+@pytest.mark.parametrize(
+    ("checksum", "message"),
+    [
+        ("md5:d41d8cd98f00b204e9800998ecf8427e", "must start with its algorithm"),
+        ("555bd98592883255fa00de14f1151a917b5d77d5", "must start with its algorithm"),
+        ("sha1:555bd985", "must be 40 hexadecimal characters"),
+        ("sha256:" + "g" * 64, "must be 64 hexadecimal characters"),
+    ],
+)
+def test_app_distribution_record_rejects_a_bad_checksum(
+    checksum: str, message: str, capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}})
+    args = ["record", "test-project", "2.3.1", "NPM", "None", "react", "18.2.0", "--checksum", checksum]
+
+    with aioresponses.aioresponses() as mock:
+        with pytest.raises(SystemExit):
+            client.APP_DISTRIBUTION(args, result_action="return_value")
+        assert not mock.requests
+
+    assert message in capsys.readouterr().err
+
+
+def test_app_distribution_record_treats_a_blank_checksum_as_none(fixture_config_env: pathlib.Path) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}})
+    record_url = "https://example.invalid/api/distribution/record"
+    args = ["record", "test-project", "2.3.1", "NPM", "None", "react", "18.2.0", "--checksum", " "]
+
+    with aioresponses.aioresponses() as mock:
+        mock.post(record_url, payload={"endpoint": "/distribution/record", "success": True})
+        client.APP_DISTRIBUTION(args, result_action="return_value")
+        mock.assert_called_once_with(
+            record_url,
+            method="POST",
+            args_to_match=["json"],
+            json={
+                "project": "test-project",
+                "version": "2.3.1",
+                "platform": "NPM",
+                "distribution_owner_namespace": None,
+                "distribution_package": "react",
+                "distribution_version": "18.2.0",
+                "distribution_checksum": None,
+                "staging": False,
+                "details": False,
+            },
+        )
+
+
+def test_app_distribution_record_accepts_a_package_name_with_dots_and_underscores(
+    fixture_config_env: pathlib.Path,
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}})
+    record_url = "https://example.invalid/api/distribution/record"
+    args = ["record", "test-project", "2.3.1", "MAVEN", "org.apache.kafka", "kafka_2.13", "4.0.0"]
+
+    with aioresponses.aioresponses() as mock:
+        mock.post(record_url, payload={"endpoint": "/distribution/record", "success": True})
+        client.APP_DISTRIBUTION(args, result_action="return_value")
+        mock.assert_called_once_with(
+            record_url,
+            method="POST",
+            args_to_match=["json"],
+            json={
+                "project": "test-project",
+                "version": "2.3.1",
+                "platform": "MAVEN",
+                "distribution_owner_namespace": "org.apache.kafka",
+                "distribution_package": "kafka_2.13",
+                "distribution_version": "4.0.0",
+                "distribution_checksum": None,
+                "staging": False,
                 "details": False,
             },
         )

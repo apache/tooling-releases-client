@@ -28,6 +28,13 @@ T = TypeVar("T")
 
 type TrustedWorkflowPhase = Literal["compose", "vote", "finish"]
 
+_CHECKSUM_EXAMPLE: Final = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+# The PolicyArgsBase keys that a cycle can set
+_CYCLE_FIELDS: Final[frozenset[str]] = (sql.CYCLE_OVERRIDE_FIELDS - {"recipient_defaults"}) | {
+    "announce_recipients",
+    "vote_recipients",
+    "vote_result_recipients",
+}
 # The policy fields that no route writes, refused by name so the error can say why
 _TRUSTED_PUBLISHING_FIELDS: Final[frozenset[str]] = frozenset(
     {
@@ -69,12 +76,57 @@ class CatalogArtifact(schema.Strict):
         return datetime.datetime.fromisoformat(v) if isinstance(v, str) else v
 
 
+class CatalogChecks(schema.Strict):
+    # Check results for the release's files, counted by status after the project's ignores
+    notes: int
+    suggestions: int
+    concerns: int
+    blockers: int
+    exceptions: int
+
+
 class CatalogDistribution(schema.Strict):
     # The platform's display name, such as "Maven Central"
     platform: str
     # The package in the platform's own Package URL type, or None where the platform has none
     purl: str | None
     web_url: str | None
+
+
+class CatalogBallot(schema.Strict):
+    name: str
+    asf_uid: str
+    choice: Literal["+1", "0", "-1"]
+    # As it stood when the ballot was cast
+    binding: bool
+    cast: datetime.datetime
+
+    @pydantic.field_validator("cast", mode="before")
+    @classmethod
+    def cast_from_iso(cls, v):
+        return datetime.datetime.fromisoformat(v) if isinstance(v, str) else v
+
+
+class CatalogVoteCount(schema.Strict):
+    yes: int = 0
+    no: int = 0
+    abstain: int = 0
+
+
+class CatalogVote(schema.Strict):
+    started: datetime.datetime | None
+    resolved: datetime.datetime | None
+    # The revision the vote was held on
+    revision: str | None
+    binding: CatalogVoteCount
+    non_binding: CatalogVoteCount
+    # Each voter's last ballot, in the order they were cast
+    ballots: Sequence[CatalogBallot]
+
+    @pydantic.field_validator("started", "resolved", mode="before")
+    @classmethod
+    def times_from_iso(cls, v):
+        return datetime.datetime.fromisoformat(v) if isinstance(v, str) else v
 
 
 class CatalogVersion(schema.Strict):
@@ -91,6 +143,10 @@ class CatalogVersion(schema.Strict):
     cle_url: str | None = None
     # The lists.apache.org vote thread, present only for releases voted through ATR.
     vote_thread_url: str | None = None
+    # The ballots ATR holds, present only for releases passed by a streamlined vote.
+    vote: CatalogVote | None = None
+    # ATR's check results, present only for releases whose files came through ATR.
+    checks: CatalogChecks | None = None
     # The packages the release was published as elsewhere, as declared to ATR
     distributions: Sequence[CatalogDistribution] = ()
     artifacts: Sequence[CatalogArtifact]
@@ -205,6 +261,7 @@ class DistributionListEntry(schema.Strict):
     owner_namespace: str = schema.default_example("", "example")
     package: str = schema.example("example")
     version: str = schema.example("0.0.1")
+    checksum: str | None = schema.default_example(None, _CHECKSUM_EXAMPLE)
     staging: bool = schema.example(False)
     pending: bool = schema.example(False)
     upload_date: datetime.datetime | None = schema.default(None)
@@ -227,8 +284,9 @@ class DistributionRecordArgs(schema.Strict):
     version: safe.VersionKey = schema.example("0.0.1")
     platform: sql.DistributionPlatform = schema.example(sql.DistributionPlatform.ARTIFACT_HUB)
     distribution_owner_namespace: safe.OwnerNamespace | None = schema.default_example(None, "example")
-    distribution_package: safe.Alphanumeric = schema.example("example")
+    distribution_package: safe.PackageName = schema.example("example")
     distribution_version: safe.VersionKey = schema.example("0.0.1")
+    distribution_checksum: safe.OptionalChecksum = schema.default_example(None, _CHECKSUM_EXAMPLE)
     staging: bool = schema.example(False)
     details: bool = schema.example(False)
 
@@ -255,7 +313,7 @@ class DistributionRecordFromWorkflowArgs(schema.Strict):
     version: safe.VersionKey = schema.example("0.0.1")
     platform: sql.DistributionPlatform = schema.example(sql.DistributionPlatform.ARTIFACT_HUB)
     distribution_owner_namespace: safe.OwnerNamespace | None = schema.default_example(None, "example")
-    distribution_package: safe.Alphanumeric = schema.example("example")
+    distribution_package: safe.PackageName = schema.example("example")
     distribution_version: safe.VersionKey = schema.example("0.0.1")
     phase: TrustedWorkflowPhase = schema.Field(default="compose", json_schema_extra={"examples": ["compose", "finish"]})
     staging: bool = schema.example(False)
@@ -292,8 +350,9 @@ class DistributionStageArgs(schema.Strict):
     version: safe.VersionKey = schema.example("0.0.1")
     platform: sql.DistributionPlatform = schema.example(sql.DistributionPlatform.ARTIFACT_HUB)
     distribution_owner_namespace: safe.OwnerNamespace | None = schema.default_example(None, "example")
-    distribution_package: safe.Alphanumeric = schema.example("example")
+    distribution_package: safe.PackageName = schema.example("example")
     distribution_version: safe.VersionKey = schema.example("0.0.1")
+    distribution_checksum: safe.OptionalChecksum = schema.default_example(None, _CHECKSUM_EXAMPLE)
     details: bool = schema.example(False)
 
     @pydantic.field_validator("platform", mode="before")
@@ -309,6 +368,17 @@ class DistributionStageArgs(schema.Strict):
     @pydantic.field_serializer("platform")
     def serialise_platform(self, v):
         return v.name if isinstance(v, sql.DistributionPlatform) else v
+
+
+class DistributionStageRepositoryArgs(schema.Strict):
+    project: safe.ProjectKey = schema.example("example")
+    version: safe.VersionKey = schema.example("0.0.1")
+    repositories: list[str] = schema.example(["https://repository.apache.org/content/repositories/maven-1234"])
+
+
+class DistributionStageRepositoryResults(schema.Strict):
+    endpoint: Literal["/distribution/stage/repository"] = schema.alias("endpoint")
+    packages: int = schema.example(12)
 
 
 class DistributionStageResults(schema.Strict):
@@ -370,6 +440,7 @@ class JwtCreateResults(schema.Strict):
     endpoint: Literal["/jwt/create"] = schema.alias("endpoint")
     asfuid: str = schema.example("user")
     jwt: str = schema.example("eyJhbGciOiJIUzI1[...]mMjLiuyu5CSpyHI=")
+    # Optional in the client, so that it still works with a server that doesn't return it yet
     expires: int | None = schema.default_example(None, 1713547200)
 
 
@@ -444,15 +515,41 @@ class ProjectGetResults(schema.Strict):
     project: sql.Project
 
 
-class RecipientDefaults(schema.Strict):
-    # Default email recipients for one action. A whole block replaces the
-    # stored defaults for that action, so an absent cc/bcc clears them.
-    to: pydantic.EmailStr | None = None
+class RecipientLists(schema.Strict):
+    # The cc and bcc of a block of default recipients. A whole block replaces the
+    # stored defaults for its action, so an absent cc/bcc clears them
     cc: list[pydantic.EmailStr] = schema.factory(list)
     bcc: list[pydantic.EmailStr] = schema.factory(list)
 
     def addresses(self) -> list[str]:
+        return [str(address) for address in (*self.cc, *self.bcc)]
+
+    def to_address(self) -> str:
+        return ""
+
+
+class RecipientDefaults(RecipientLists):
+    # Default email recipients for a vote or an announcement, which also have a "to"
+    to: pydantic.EmailStr | None = None
+
+    def addresses(self) -> list[str]:
         return [str(address) for address in (self.to, *self.cc, *self.bcc) if address]
+
+    def to_address(self) -> str:
+        return str(self.to) if self.to else ""
+
+
+class ResultRecipientDefaults(RecipientLists):
+    # The default cc and bcc for a vote result, which has no "to" of its own
+    @pydantic.model_validator(mode="after")
+    def _refuse_repeated_addresses(self) -> Self:
+        # An address is a cc or a bcc, never both, as in the settings form
+        seen: set[str] = set()
+        for address in (*self.cc, *self.bcc):
+            if address.lower() in seen:
+                raise ValueError(f"Duplicate recipient: {address}")
+            seen.add(address.lower())
+        return self
 
 
 class PolicyGetResults(schema.Strict):
@@ -482,6 +579,7 @@ class PolicyGetResults(schema.Strict):
     policy_license_check_mode: sql.LicenseCheckMode
     policy_vote_recipients: RecipientDefaults
     policy_announce_recipients: RecipientDefaults
+    policy_vote_result_recipients: ResultRecipientDefaults
     policy_min_hours: int
     policy_vote_mode: sql.VoteMode = schema.example(sql.VoteMode.EMAIL)
     policy_release_checklist: str
@@ -512,6 +610,7 @@ class PolicyArgsBase(schema.Strict):
     license_check_mode: sql.LicenseCheckMode | None = None
     vote_recipients: RecipientDefaults | None = None
     announce_recipients: RecipientDefaults | None = None
+    vote_result_recipients: ResultRecipientDefaults | None = None
     download_path_suffix: str | None = None
     min_hours: int | None = None
     release_checklist: str | None = None
@@ -614,7 +713,8 @@ class ProjectConfigProjectArgs(schema.Strict):
     short_description: str | None = None
     homepage: pydantic.HttpUrl | None = None
     lifecycle_page: pydantic.HttpUrl | None = None
-    download_page: pydantic.HttpUrl | None = None
+    # Can include the version variables in validation.DOWNLOAD_PAGE_VARIABLES
+    download_page: str | None = None
     bug_database: pydantic.HttpUrl | None = None
     mailing_lists: pydantic.HttpUrl | None = None
     security_contact: str | None = None
@@ -671,6 +771,13 @@ class ProjectConfigProjectArgs(schema.Strict):
         calver.validate(date_format)
         return self
 
+    @pydantic.field_validator("download_page", mode="after")
+    @classmethod
+    def _validate_download_page(cls, value: str | None) -> str | None:
+        if (value is None) or (not value.strip()):
+            return value
+        return validation.download_page_template(value)
+
     @pydantic.model_validator(mode="after")
     def _validate_version_scheme(self) -> Self:
         if ("version_method" in self.model_fields_set) and (self.version_method is None):
@@ -703,10 +810,24 @@ class ProjectConfigPolicyArgs(PolicyArgsBase):
         return data
 
 
+class ProjectConfigCycleArgs(PolicyArgsBase):
+    """The release settings that differ for one cycle. A null value is the project's value."""
+
+    @pydantic.model_validator(mode="before")
+    @classmethod
+    def _refuse_project_wide_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        refused = sorted((set(data) & set(PolicyArgsBase.model_fields)) - _CYCLE_FIELDS)
+        if refused:
+            raise ValueError(f"These settings apply to every cycle, and cannot be set for one: {', '.join(refused)}")
+        return data
+
+
 class ProjectConfigDistributionArgs(schema.Strict):
     platform: sql.DistributionPlatform = schema.example(sql.DistributionPlatform.MAVEN)
     owner_namespace: safe.OwnerNamespace | None = schema.default_example(None, "org.apache.example")
-    packages: list[safe.Alphanumeric] = schema.Field(
+    packages: list[safe.PackageName] = schema.Field(
         min_length=1, json_schema_extra={"example": ["example-core", "example-api"]}
     )
     version: str = schema.default_example("{{VERSION}}", "{{VERSION}}")
@@ -731,24 +852,13 @@ class ProjectConfigArgs(schema.Strict):
     committee_key: safe.CommitteeKey = schema.example("example")
     project: ProjectConfigProjectArgs | None = None
     policy: ProjectConfigPolicyArgs | None = None
+    # Release settings for single cycles, keyed by the text of the cycle. When given they replace
+    # every cycle's settings in both sync modes, so a cycle or a key that is left out uses the
+    # project's value. When not given they are left alone in merge mode, and removed in full mode
+    cycles: dict[str, ProjectConfigCycleArgs] | None = None
     # The project's expected distributions, replaced as a whole when given
     distributions: list[ProjectConfigDistributionArgs] | None = None
     sync_mode: Literal["merge", "full"] = "merge"
-
-    @pydantic.model_validator(mode="after")
-    def _validate_recipient_domains(self) -> Self:
-        # This is the .asf.yaml route, where recipients arrive verbatim, so we
-        # keep vote mail on the committee's own lists and announce mail on
-        # apache.org. The UI route has its own constraints and doesn't come
-        # through here.
-        if self.policy is None:
-            return self
-        committee_key = str(self.committee_key)
-        if self.policy.vote_recipients is not None:
-            validation.validate_vote_recipients(committee_key, self.policy.vote_recipients.addresses())
-        if self.policy.announce_recipients is not None:
-            validation.validate_announce_recipients(self.policy.announce_recipients.addresses())
-        return self
 
     @pydantic.model_validator(mode="after")
     def _validate_security_contact(self) -> Self:
@@ -788,7 +898,7 @@ class PublisherDistributionRecordArgs(schema.Strict):
     version: safe.VersionKey = schema.example("0.0.1")
     platform: sql.DistributionPlatform = schema.example(sql.DistributionPlatform.ARTIFACT_HUB)
     distribution_owner_namespace: safe.OwnerNamespace | None = schema.default_example(None, "example")
-    distribution_package: safe.Alphanumeric = schema.example("example")
+    distribution_package: safe.PackageName = schema.example("example")
     distribution_version: safe.VersionKey = schema.example("0.0.1")
     staging: bool = schema.example(False)
     details: bool = schema.example(False)
@@ -1239,7 +1349,6 @@ class TrustedBallotEntry(schema.Strict):
     choice: sql.VoteChoice = schema.example(sql.VoteChoice.YES)
     comment: str = schema.default_example("", "Looks good to me")
     is_binding: bool = schema.example(True)
-    is_carried: bool = schema.default_example(False, False)
     vote_round: int | None = schema.default_example(None, 1)
     revision_number_at_cast: safe.RevisionNumber = schema.example("00005")
     receipt_message_id: str = schema.example("102ed8a-503db792-79bc789-b8ca87ce@apache.org")

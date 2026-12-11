@@ -51,6 +51,13 @@ $ atr check status test-client 0.3+cli 00004
 Total checks: <.skip.>
 <.etc.>
 
+<# npm has no staging that ATR can see, so the server records the package without looking for it #>
+$ atr distribution record test-client 0.3+cli NPM None react 18.2.0 --staging --checksum sha1:555bd98592883255fa00de14f1151a917b5d77d5
+Distribution recorded.
+
+$ atr distribution list test-client 0.3+cli
+NPM -/react@18.2.0 (staging) (pending) sha1:555bd98592883255fa00de14f1151a917b5d77d5
+
 <# supply a literal body while omitting the subject and duration to exercise their server-side defaults #>
 $ atr vote start test-client 0.3+cli 00004 -m "<!user!>@apache.org" -b "Vote body supplied as literal text." --concerns-noted atr.tasks.checks.rat.check,atr.tasks.checks.signature.check_uploader_mismatch
 <.skip.>"email_to":"<!user!>@apache.org"<.skip.>
@@ -64,6 +71,7 @@ $ atr vote start test-client 0.3+cli 00004 -m "<!user!>@apache.org" --auto-publi
 $ atr vote resolve test-client 0.3+cli passed
 Vote marked as passed.
 
+<# the server now looks for the package on npm, and compares the checksum recorded above #>
 $ atr distribution record test-client 0.3+cli NPM None react 18.2.0
 Distribution recorded.
 

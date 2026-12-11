@@ -46,7 +46,7 @@ class VoteEmail(schema.Strict):
     asf_eid: str = schema.example("102ed8a-503db792-79bc789-b8ca87ce@apache.org")
     iso_datetime: str = schema.example("2025-05-01T12:00:00Z")
     vote: Vote = schema.example(Vote.YES)
-    # A fractional vote as its email wrote it, which counts as a 0
+    # A fractional vote as its email wrote it, which counts as an abstention
     fraction: str | None = schema.default_example(None, "+0.5")
     quotation: str = schema.example("+1 (Binding)")
     updated: bool = schema.example(True)

@@ -399,6 +399,7 @@ Record a distribution.
 │ *  DISTRIBUTION-VERSION              [required]                                                                      │
 │      --distribution-version                                                                                          │
 │    STAGING --staging --no-staging    [default: False]                                                                │
+│    CHECKSUM --checksum                                                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
