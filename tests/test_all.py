@@ -419,12 +419,8 @@ def test_app_check_bucket_commands_list_results(
                 assert other not in out
 
 
-def test_app_check_concerns_group_summary(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:
-    client.app_set("atr.host", "example.invalid")
-    client.app_set("tokens.jwt", "dummy_jwt_token")
-
-    checks_url = "https://example.invalid/api/checks/list/test-project/2.3.1/00003"
-
+@pytest.fixture
+def fixture_concern_checks() -> dict[str, Any]:
     checks = []
     for checker, member in [
         ("atr.tasks.checks.license.headers", None),
@@ -444,7 +440,7 @@ def test_app_check_concerns_group_summary(capsys: pytest.CaptureFixture[str], fi
                 "data": None,
             }
         )
-    checks_payload = {
+    return {
         "endpoint": "/checks/list",
         "checks_revision": "00003",
         "current_phase": "release_candidate_draft",
@@ -452,13 +448,58 @@ def test_app_check_concerns_group_summary(capsys: pytest.CaptureFixture[str], fi
         "checks": checks,
     }
 
+
+@pytest.mark.parametrize(("revision", "page_size"), [(None, 1), ("00003", 2), ("00003", 3)])
+def test_app_check_concerns_group_summary(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    fixture_concern_checks: dict[str, Any],
+    revision: str | None,
+    page_size: int,
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    checks_url = "https://example.invalid/api/checks/list/test-project/2.3.1"
+    first_url = f"{checks_url}/{revision}" if revision else checks_url
+    checks = fixture_concern_checks["checks"]
     with aioresponses.aioresponses() as mock:
-        mock.get(checks_url, status=200, payload=checks_payload)
-        client.app_check_concerns("test-project", "2.3.1", "00003")
-    out = capsys.readouterr().out
+        mock.get(first_url, payload={**fixture_concern_checks, "checks": checks[:page_size]})
+        for offset in range(page_size, len(checks), page_size):
+            page = {**fixture_concern_checks, "checks": checks[offset : offset + page_size]}
+            mock.get(f"{checks_url}/00003?offset={offset}", payload=page)
+        client.app_check_concerns("test-project", "2.3.1", revision)
+    out, err = capsys.readouterr()
+    assert not err
     assert "Concern groups (keys for vote start --concerns-noted):" in out
     assert " - atr.tasks.checks.license.headers (2)" in out
     assert " - atr.tasks.checks.paths (1)" in out
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"checks": []}, "Expected 3 checks, received 2"),
+        ({"count": 4}, "Check results changed"),
+        ({"checks_revision": "00004"}, "Check results changed"),
+    ],
+)
+def test_app_check_concerns_rejects_inconsistent_pages(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    fixture_concern_checks: dict[str, Any],
+    change: dict[str, Any],
+    error: str,
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    checks_url = "https://example.invalid/api/checks/list/test-project/2.3.1/00003"
+    checks = fixture_concern_checks["checks"]
+    with aioresponses.aioresponses() as mock:
+        mock.get(checks_url, payload={**fixture_concern_checks, "checks": checks[:2]})
+        mock.get(f"{checks_url}?offset=2", payload={**fixture_concern_checks, "checks": checks[2:], **change})
+        with pytest.raises(SystemExit):
+            client.app_check_concerns("test-project", "2.3.1", "00003")
+    captured = capsys.readouterr()
+    assert error in captured.err
+    assert "Concern groups" not in captured.out
 
 
 def test_app_check_bucket_commands_acknowledge_no_matching_results(

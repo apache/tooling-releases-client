@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import urllib.parse as parse
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
@@ -51,11 +52,13 @@ class ApiGet(ApiCore):
         super().__init__(path)
         self.bearer = bearer
 
-    def get(self, *args: str, **kwargs: str | None) -> basic.JSON:
+    def get(self, *args: str, query: dict[str, int | str] | None = None, **kwargs: str | None) -> basic.JSON:
         url = self.url + "/" + "/".join(args)
         for value in kwargs.values():
             if value is not None:
                 url += f"/{value}"
+        if query:
+            url += "?" + parse.urlencode(query)
         jwt_value = config.jwt_usable() if self.bearer else None
         return asyncio.run(web.get(url, jwt_value, self.verify_ssl))
 
@@ -109,8 +112,21 @@ def post(path: str) -> Callable[[Callable[[ApiPost, A], R]], Callable[[A], R]]:
 def checks_list(api: ApiGet, project: str, version: str, revision: str | None = None) -> models.api.ChecksListResults:
     response = api.get(project, version, revision=revision)
     results = models.api.validate_checks_list(response)
-    if len(results.checks) < results.count:
-        show.warning(f"showing {len(results.checks)} of {results.count} checks")
+    if len(results.checks) == results.count:
+        return results
+
+    checks = list(results.checks)
+    page = results
+    while page.checks and (len(checks) < results.count):
+        response = api.get(project, version, revision=str(results.checks_revision), query={"offset": len(checks)})
+        page = models.api.validate_checks_list(response)
+        if (page.checks_revision != results.checks_revision) or (page.count != results.count):
+            raise models.api.ResultsTypeError("Check results changed during pagination. Please retry.")
+        checks.extend(page.checks)
+
+    if len(checks) != results.count:
+        raise models.api.ResultsTypeError(f"Expected {results.count} checks, received {len(checks)}.")
+    results.checks = checks
     return results
 
 
