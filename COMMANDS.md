@@ -4,6 +4,9 @@
 ```
 Usage: atr COMMAND
 
+Use atr set output.json false for readable vote start and announcement messages. Set it to true for JSON results and
+JSON API errors on stdout, with diagnostics on stderr.
+
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ announce      Announce a release.                                                                                    │
 │ api           API operations.                                                                                        │

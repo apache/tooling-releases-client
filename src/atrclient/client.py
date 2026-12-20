@@ -54,7 +54,12 @@ if TYPE_CHECKING:
 
     import openpgp
 
-APP: cyclopts.App = cyclopts.App()
+APP: cyclopts.App = cyclopts.App(
+    help=(
+        "Use `atr set output.json false` for readable vote start and announcement messages. "
+        "Set it to true for JSON results and JSON API errors on stdout, with diagnostics on stderr."
+    )
+)
 APP_API: cyclopts.App = cyclopts.App(name="api", help="API operations.")
 APP_CHECK: cyclopts.App = cyclopts.App(name="check", help="Check result operations.")
 APP_CONFIG: cyclopts.App = cyclopts.App(name="config", help="Configuration operations.")
@@ -1168,7 +1173,12 @@ def app_vote_start(
         automatic_publish_when_resolved=auto_publish,
     )
     vote_start = api.vote_start(vote_start_args)
-    print(vote_start.task.model_dump_json(indent=None))
+    task = vote_start.task
+    if show.json_enabled(default=True):
+        print(task.model_dump_json(indent=None))
+    else:
+        task_label = f" (task {task.id})" if task.id is not None else ""
+        print(f"Vote initiation for {project} {version}{task_label} is {task.status}.")
 
 
 @APP_VOTE.command(name="tabulate", help="Tabulate a vote.")
