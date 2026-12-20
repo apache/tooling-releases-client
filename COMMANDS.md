@@ -557,12 +557,13 @@ Show JWT payload in human-readable form.
 ### atr jwt refresh
 
 ```
-Usage: atr jwt refresh [ARGS]
+Usage: atr jwt refresh [OPTIONS] [ARGS]
 
 Fetch a JWT using the stored PAT and store it in config.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ASF-UID --asf-uid                                                                                                    │
+│ --show-token       Print the JWT instead of a summary. [default: False]                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 

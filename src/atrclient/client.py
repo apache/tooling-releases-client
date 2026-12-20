@@ -677,9 +677,18 @@ def app_jwt_info() -> None:
 
 
 @APP_JWT.command(name="refresh", help="Fetch a JWT using the stored PAT and store it in config.")
-def app_jwt_refresh(asf_uid: str | None = None) -> None:
+def app_jwt_refresh(
+    asf_uid: str | None = None,
+    *,
+    show_token: Annotated[
+        bool, cyclopts.Parameter(name="--show-token", negative="", help="Print the JWT instead of a summary.")
+    ] = False,
+) -> None:
     jwt_value = config.jwt_refresh(asf_uid)
-    print(jwt_value)
+    if show_token:
+        print(jwt_value)
+        return
+    print(jwt_summary(jwt_value))
 
 
 @APP_JWT.command(name="show", help="Show stored JWT token.")
@@ -1509,6 +1518,30 @@ def task_wait(task: models.sql.Task, timeout: float) -> models.sql.Task:
     if task.status == models.sql.TaskStatus.FAILED:
         show.error_and_exit(f"Task {task.id} failed: {task.error}")
     return task
+
+
+def jwt_summary(jwt_value: str) -> str:
+    payload = jwt.decode(jwt_value, options={"verify_signature": False})
+    subject = payload.get("sub")
+    if payload.get("atr_sys"):
+        scope = "system token"
+    elif project := payload.get("atr_prj"):
+        scope = f"project {project} only"
+    else:
+        scope = f"every project that {subject} can act on"
+    exp = payload.get("exp")
+    remaining = f" (in {max(0, round((exp - time.time()) / 60))} minutes)" if isinstance(exp, int) else ""
+    return "\n".join(
+        [
+            f"JWT refreshed for {subject} on {config.host_get()[0]}.",
+            f"Scope: {scope}",
+            f"Issued: {timestamp_format(payload.get('iat'))}",
+            f"Expires: {timestamp_format(exp)}{remaining}",
+            f"Stored in: {config.path()}",
+            "The client renews it automatically while the PAT is valid.",
+            "Run 'atr jwt refresh --show-token' or 'atr jwt show' to print the token.",
+        ]
+    )
 
 
 def timestamp_format(ts: int | str | None) -> str | None:
