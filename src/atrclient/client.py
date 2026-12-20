@@ -35,10 +35,12 @@ import re
 import signal
 import sys
 import time
+import unicodedata
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import cyclopts
 import jwt
+import openpgp
 import pgpy
 
 import atrclient.api as api
@@ -51,8 +53,6 @@ import atrclient.web as web
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
-
-    import openpgp
 
 APP: cyclopts.App = cyclopts.App()
 APP_API: cyclopts.App = cyclopts.App(name="api", help="API operations.")
@@ -71,6 +71,8 @@ APP_VOTE: cyclopts.App = cyclopts.App(name="vote", help="Vote operations.")
 VERSION: str = metadata.version("apache-trusted-releases")
 
 type JSON = dict[str, Any] | list[Any] | str | int | float | bool | None
+
+KEY_CERTIFICATION_TYPES: frozenset[str] = frozenset({"cert-generic", "cert-persona", "cert-casual", "cert-positive"})
 
 CHECK_DETAIL_STATUSES: frozenset[models.sql.CheckResultStatus] = frozenset(
     {
@@ -729,15 +731,24 @@ def app_key_upload(path: str, selected_committee_name: str, /) -> None:
 
 
 @APP_KEY.command(name="user", help="List OpenPGP keys for a user.")
-def app_key_user(asf_uid: str | None = None) -> None:
+def app_key_user(
+    asf_uid: str | None = None,
+    *,
+    as_json: Annotated[
+        bool, cyclopts.Parameter(name="--json", negative="", help="Print each key's full record as JSON, one per line.")
+    ] = False,
+) -> None:
     if asf_uid is None:
         with config.lock() as cfg:
             asf_uid = config.get(cfg, ["asf", "uid"])
     if asf_uid is None:
         show.error_and_exit("No ASF UID provided and asf.uid not configured.")
     keys_user = api.keys_user(asf_uid)
-    for key in keys_user.keys:
-        print(key.model_dump_json(indent=None))
+    if as_json:
+        for key in keys_user.keys:
+            print(key.model_dump_json(indent=None))
+        return
+    print(key_user_summary(asf_uid, keys_user.keys))
 
 
 @APP.command(name="list", help="List all files within a release.")
@@ -1498,6 +1509,104 @@ def task_wait(task: models.sql.Task, timeout: float) -> models.sql.Task:
     if task.status == models.sql.TaskStatus.FAILED:
         show.error_and_exit(f"Task {task.id} failed: {task.error}")
     return task
+
+
+def datetime_format(value: datetime.datetime | str) -> str:
+    if isinstance(value, str):
+        value = datetime.datetime.fromisoformat(value)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(datetime.UTC).strftime("%d %b %Y at %H:%M:%S UTC")
+
+
+def text_escape(value: str) -> str:
+    # Key UIDs come from uploaded keys, so escape control and other non-printing characters
+    # (Unicode category C*), which could otherwise send escape sequences to the terminal.
+    return "".join(char_escape(c) if unicodedata.category(c).startswith("C") else c for c in value)
+
+
+def char_escape(c: str) -> str:
+    code = ord(c)
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    if code < 0x10000:
+        return f"\\u{code:04x}"
+    return f"\\U{code:08x}"
+
+
+def key_dates(armored: str, fingerprint: str) -> tuple[str, str]:
+    # The /keys/user response carries no creation or expiry date, so read them from the key itself.
+    # The expiry is that of the latest valid self-signature, as the server chooses it, without the
+    # revocation handling: any failure to parse or verify the key gives "unknown" for both.
+    try:
+        keys, _ = openpgp.PublicKey.from_armor_many(armored)
+        matches = [key for key in keys if key.fingerprint.lower() == fingerprint.lower()]
+        if len(matches) != 1:
+            return ("unknown", "unknown")
+        key = matches[0]
+        key.verify_bindings()
+        now = time.time()
+        direct = [sig for sig in key.direct_signature_infos() if key_signature_is_self(key, sig)]
+        users = key.user_bindings()
+        chosen_users = [user for user in users if user.is_primary] or users
+        bindings = [
+            sig
+            for user in chosen_users
+            for sig in user.signatures
+            if (sig.signature_type in KEY_CERTIFICATION_TYPES) and key_signature_is_self(key, sig)
+        ]
+        candidates = [
+            sig for sig in (direct if key.version >= 6 else bindings or direct) if key_signature_active(sig, now)
+        ]
+        created = datetime_format(datetime.datetime.fromtimestamp(key.created_at, datetime.UTC))
+        if not candidates:
+            return (created, "unknown")
+        latest = max(candidates, key=lambda sig: sig.creation_time or 0)
+        if not latest.key_expiration_seconds:
+            return (created, "never")
+        expires = datetime.datetime.fromtimestamp(key.created_at + latest.key_expiration_seconds, datetime.UTC)
+        return (created, datetime_format(expires) + (" (expired)" if expires.timestamp() <= now else ""))
+    except Exception:
+        return ("unknown", "unknown")
+
+
+def key_signature_active(sig: openpgp.SignatureInfo, now: float) -> bool:
+    created = sig.creation_time or 0
+    if created > now:
+        return False
+    return (not sig.signature_expiration_seconds) or (created + sig.signature_expiration_seconds > now)
+
+
+def key_signature_is_self(key: openpgp.PublicKey, sig: openpgp.SignatureInfo) -> bool:
+    fingerprints = {fp.lower() for fp in sig.issuer_fingerprints}
+    key_ids = {key_id.lower() for key_id in sig.issuer_key_ids}
+    return (key.fingerprint.lower() in fingerprints) or (key.key_id.lower() in key_ids)
+
+
+def key_user_summary(asf_uid: str, keys: Sequence[models.sql.SigningCertificate]) -> str:
+    if not keys:
+        return f"No OpenPGP keys found for {text_escape(asf_uid)}."
+    lines = [f"{len(keys)} OpenPGP key{'s' if len(keys) != 1 else ''} for {text_escape(asf_uid)}:"]
+    for key in keys:
+        fingerprint = text_escape(key.fingerprint.upper())
+        lines.append("")
+        lines.append(" ".join(fingerprint[i : i + 4] for i in range(0, len(fingerprint), 4)))
+        lines.append(f"  UID: {text_escape(key.primary_declared_uid or '-')}")
+        for uid in key.secondary_declared_uids:
+            lines.append(f"  Also: {text_escape(uid)}")
+        lines.append(f"  ASF UID: {text_escape(key.apache_uid or '-')}")
+        created, expires = key_dates(key.ascii_armored_key, key.fingerprint)
+        lines.append(f"  Created: {created}")
+        lines.append(f"  Expires: {expires}")
+        if key.latest_self_signature is not None:
+            lines.append(f"  Last self-signature: {datetime_format(key.latest_self_signature)}")
+        if key.historic_use:
+            lines.append("  Signed past releases: yes")
+        if key.deleted is not None:
+            lines.append(f"  Deleted: {datetime_format(key.deleted)}")
+    lines.append("")
+    lines.append("Run 'atr key user --json' for the full records, including the armored keys.")
+    return "\n".join(lines)
 
 
 def timestamp_format(ts: int | str | None) -> str | None:

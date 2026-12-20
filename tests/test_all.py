@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -28,6 +29,7 @@ import shutil
 import tempfile
 import time
 import types
+import unicodedata
 from typing import TYPE_CHECKING, Any, Final
 
 import aioresponses
@@ -695,6 +697,160 @@ def test_app_download_rejects_non_file_response(
             client.app_download("test-project", "2.3.0", "somedir", str(tmp_path))
 
     assert not (tmp_path / "somedir").exists()
+
+
+KEY_USER_ARMOR: Final[str] = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQINBF\n-----END PGP PUBLIC KEY BLOCK-----\n"
+
+
+def key_user_record(**overrides: Any) -> dict[str, Any]:
+    return {
+        "fingerprint": "0123456789abcdef0123456789abcdef01234567",
+        "latest_self_signature": "2025-05-01T01:02:03+00:00",
+        "primary_declared_uid": "Alice <alice@example.org>",
+        "secondary_declared_uids": ["Alice <alice@example.net>"],
+        "apache_uid": "alice",
+        "ascii_armored_key": KEY_USER_ARMOR,
+        "deleted": None,
+        "historic_use": False,
+        **overrides,
+    }
+
+
+def test_app_key_user_prints_summary_without_armored_key(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}})
+    keys = [
+        key_user_record(),
+        key_user_record(
+            fingerprint="fedcba9876543210fedcba9876543210fedcba98",
+            secondary_declared_uids=[],
+            historic_use=True,
+            deleted="2026-01-02T03:04:05+00:00",
+        ),
+    ]
+
+    with aioresponses.aioresponses() as mock:
+        mock.get(
+            "https://example.invalid/api/keys/user/alice",
+            status=200,
+            payload={"endpoint": "/keys/user", "keys": keys},
+        )
+        client.app_key_user()
+
+    assert capsys.readouterr().out == (
+        "2 OpenPGP keys for alice:\n"
+        "\n"
+        "0123 4567 89AB CDEF 0123 4567 89AB CDEF 0123 4567\n"
+        "  UID: Alice <alice@example.org>\n"
+        "  Also: Alice <alice@example.net>\n"
+        "  ASF UID: alice\n"
+        "  Created: unknown\n"
+        "  Expires: unknown\n"
+        "  Last self-signature: 01 May 2025 at 01:02:03 UTC\n"
+        "\n"
+        "FEDC BA98 7654 3210 FEDC BA98 7654 3210 FEDC BA98\n"
+        "  UID: Alice <alice@example.org>\n"
+        "  ASF UID: alice\n"
+        "  Created: unknown\n"
+        "  Expires: unknown\n"
+        "  Last self-signature: 01 May 2025 at 01:02:03 UTC\n"
+        "  Signed past releases: yes\n"
+        "  Deleted: 02 Jan 2026 at 03:04:05 UTC\n"
+        "\n"
+        "Run 'atr key user --json' for the full records, including the armored keys.\n"
+    )
+
+
+def test_app_key_user_escapes_control_characters(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}})
+    key = key_user_record(
+        primary_declared_uid="Ren\u00e9e \x1b[31m<renee@example.org>\r",
+        secondary_declared_uids=["Mallory \u009b2J\u202e"],
+    )
+
+    with aioresponses.aioresponses() as mock:
+        mock.get(
+            "https://example.invalid/api/keys/user/alice",
+            status=200,
+            payload={"endpoint": "/keys/user", "keys": [key]},
+        )
+        client.app_key_user()
+
+    out = capsys.readouterr().out
+    assert "  UID: Ren\u00e9e \\x1b[31m<renee@example.org>\\x0d\n" in out
+    assert "  Also: Mallory \\x9b2J\\u202e\n" in out
+    assert not any(unicodedata.category(c).startswith("C") for c in out.replace("\n", ""))
+
+
+KEY_USER_TEST_FINGERPRINT: Final[str] = "48eeb0adfda464c95c7cde751913bd07f118b758"
+KEY_USER_TEST_ARMOR: Final[str] = (
+    pathlib.Path(__file__).parent / "files" / "ATR_Test_0x1913BD07F118B758_public.asc"
+).read_text()
+
+
+def test_key_dates_reads_created_and_expiry_from_key() -> None:
+    assert client.key_dates(KEY_USER_TEST_ARMOR, KEY_USER_TEST_FINGERPRINT.upper()) == (
+        "18 May 2026 at 10:32:30 UTC",
+        "18 May 2029 at 11:00:00 UTC",
+    )
+
+
+def test_key_dates_marks_expired_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client, "time", types.SimpleNamespace(time=lambda: 1900000000.0))
+    assert (
+        client.key_dates(KEY_USER_TEST_ARMOR, KEY_USER_TEST_FINGERPRINT)[1] == "18 May 2029 at 11:00:00 UTC (expired)"
+    )
+
+
+def test_key_dates_never_expires() -> None:
+    public = _ed25519_key().to_public_key()
+    created, expires = client.key_dates(public.to_armored(), public.fingerprint)
+    assert created == client.datetime_format(datetime.datetime.fromtimestamp(public.created_at, datetime.UTC))
+    assert expires == "never"
+
+
+@pytest.mark.parametrize(
+    ("armored", "fingerprint"),
+    [
+        ("not a key", KEY_USER_TEST_FINGERPRINT),
+        (KEY_USER_ARMOR, KEY_USER_TEST_FINGERPRINT),
+        (KEY_USER_TEST_ARMOR, "0123456789abcdef0123456789abcdef01234567"),
+    ],
+    ids=["garbage", "truncated", "other-fingerprint"],
+)
+def test_key_dates_unknown_when_key_unreadable(armored: str, fingerprint: str) -> None:
+    assert client.key_dates(armored, fingerprint) == ("unknown", "unknown")
+
+
+def test_app_key_user_no_keys(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:
+    config.write({"atr": {"host": "example.invalid"}})
+
+    with aioresponses.aioresponses() as mock:
+        mock.get(
+            "https://example.invalid/api/keys/user/bob", status=200, payload={"endpoint": "/keys/user", "keys": []}
+        )
+        client.app_key_user("bob")
+
+    assert capsys.readouterr().out == "No OpenPGP keys found for bob.\n"
+
+
+def test_app_key_user_json_prints_full_records(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}})
+    payload = {"endpoint": "/keys/user", "keys": [key_user_record()]}
+
+    with aioresponses.aioresponses() as mock:
+        mock.get("https://example.invalid/api/keys/user/alice", status=200, payload=payload)
+        client.app_key_user(as_json=True)
+
+    expected = models.api.validate_keys_user(payload).keys[0].model_dump_json(indent=None)
+    out = capsys.readouterr().out
+    assert out == f"{expected}\n"
+    assert KEY_USER_ARMOR.replace("\n", "\\n") in out
 
 
 def test_app_release_list_not_found(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:

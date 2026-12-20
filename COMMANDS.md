@@ -643,12 +643,13 @@ Upload a KEYS file.
 ### atr key user
 
 ```
-Usage: atr key user [ARGS]
+Usage: atr key user [OPTIONS] [ARGS]
 
 List OpenPGP keys for a user.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ASF-UID --asf-uid                                                                                                    │
+│ --json             Print each key's full record as JSON, one per line. [default: False]                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
