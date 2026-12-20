@@ -31,6 +31,7 @@ import types
 from typing import TYPE_CHECKING, Any, Final
 
 import aioresponses
+import jwt as pyjwt
 import openpgp
 import pytest
 
@@ -695,6 +696,56 @@ def test_app_download_rejects_non_file_response(
             client.app_download("test-project", "2.3.0", "somedir", str(tmp_path))
 
     assert not (tmp_path / "somedir").exists()
+
+
+def jwt_refresh_mock(mock: aioresponses.aioresponses, claims: dict[str, Any]) -> str:
+    token = pyjwt.encode(
+        {"sub": "alice", "iat": 1713545400, "exp": int(time.time()) + 1800, **claims},
+        "test-secret-key-of-at-least-32-bytes",
+        algorithm="HS256",
+    )
+    payload = {"endpoint": "/jwt/create", "asfuid": "alice", "jwt": token, "expires": int(time.time()) + 1800}
+    mock.post("https://example.invalid/api/jwt/create", status=200, payload=payload)
+    return token
+
+
+@pytest.mark.parametrize(
+    ("claims", "scope"),
+    [
+        ({}, "Scope: every project that alice can act on"),
+        ({"atr_prj": "tooling"}, "Scope: project tooling only"),
+        ({"atr_sys": True}, "Scope: system token"),
+    ],
+)
+def test_app_jwt_refresh_prints_summary_without_token(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, claims: dict[str, Any], scope: str
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}, "tokens": {"pat": "pat"}})
+
+    with aioresponses.aioresponses() as mock:
+        token = jwt_refresh_mock(mock, claims)
+        client.app_jwt_refresh()
+
+    out = capsys.readouterr().out
+    assert token not in out
+    assert out.startswith("JWT refreshed for alice on example.invalid.\n")
+    assert scope in out
+    assert "Issued: 19 Apr 2024 at 16:50:00 UTC" in out
+    assert re.search(r"Expires: .+ UTC \(in (29|30) minutes\)", out)
+    assert f"Stored in: {fixture_config_env}" in out
+    assert config.read()["tokens"]["jwt"] == token
+
+
+def test_app_jwt_refresh_show_token_prints_only_token(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}, "tokens": {"pat": "pat"}})
+
+    with aioresponses.aioresponses() as mock:
+        token = jwt_refresh_mock(mock, {})
+        client.app_jwt_refresh(show_token=True)
+
+    assert capsys.readouterr().out == f"{token}\n"
 
 
 def test_app_release_list_not_found(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:
