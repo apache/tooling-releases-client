@@ -91,6 +91,13 @@ class DistributionStatusCheckArgs(schema.Strict):
     asf_uid: str = schema.description("ASF UID of the user triggering the workflow")
 
 
+class DistCheck(schema.Strict):
+    """Arguments for checking a release published to dist outside ATR."""
+
+    project_key: safe.ProjectKey = schema.description("Project key")
+    version_key: safe.VersionKey = schema.description("Version key")
+
+
 class DownloadsCheck(schema.Strict):
     publish_task_id: int
 
@@ -170,6 +177,12 @@ class Initiate(schema.Strict):
 class IntegrityCheckArgs(schema.Strict):
     asf_uid: str
     next_schedule_seconds: int = 0
+
+
+class KeyserverUpload(schema.Strict):
+    project_key: safe.ProjectKey = schema.description("Project key in ATR")
+    version_key: safe.VersionKey = schema.description("Version key in ATR")
+    publish_task_id: int | None = pydantic.Field(default=None, description="SVN publication that queued the task")
 
 
 class MaintenanceArgs(schema.Strict):

@@ -83,6 +83,14 @@ class CatalogChecks(schema.Strict):
     concerns: int
     blockers: int
     exceptions: int
+    # When ATR checked the files on dist, for a release it didn't publish. None for one it did,
+    # which it checked before the vote
+    checked: datetime.datetime | None = None
+
+    @pydantic.field_validator("checked", mode="before")
+    @classmethod
+    def checked_from_iso(cls, v):
+        return datetime.datetime.fromisoformat(v) if isinstance(v, str) else v
 
 
 class CatalogDistribution(schema.Strict):
@@ -440,8 +448,7 @@ class JwtCreateResults(schema.Strict):
     endpoint: Literal["/jwt/create"] = schema.alias("endpoint")
     asfuid: str = schema.example("user")
     jwt: str = schema.example("eyJhbGciOiJIUzI1[...]mMjLiuyu5CSpyHI=")
-    # Optional in the client, so that it still works with a server that doesn't return it yet
-    expires: int | None = schema.default_example(None, 1713547200)
+    expires: int = schema.example(1713547200)
 
 
 class KeyAddArgs(schema.Strict):
@@ -587,6 +594,7 @@ class PolicyGetResults(schema.Strict):
     policy_start_vote_subject: str
     policy_start_vote_template: str
     policy_start_vote_template_url: str
+    policy_finish_vote_subject: str
     policy_finish_vote_template: str
     policy_finish_vote_template_url: str
     policy_vote_comment_template: str
@@ -622,6 +630,7 @@ class PolicyArgsBase(schema.Strict):
     start_vote_subject: str | None = None
     start_vote_template: str | None = None
     start_vote_template_url: str | None = None
+    finish_vote_subject: str | None = None
     finish_vote_template: str | None = None
     finish_vote_template_url: str | None = None
     vote_comment_template: str | None = None
@@ -662,6 +671,9 @@ class PolicyArgsBase(schema.Strict):
 
         if self.rat_excludes_url is not None:
             validation.validate_fetch_url(self.rat_excludes_url)
+
+        if self.finish_vote_subject is not None:
+            validation.validate_email_subject(self.finish_vote_subject)
 
         for template_url in (
             self.announce_release_template_url,

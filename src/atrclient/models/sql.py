@@ -314,11 +314,14 @@ class TaskType(enum.StrEnum):
     COMPARE_SOURCE_TREES = "compare_source_trees"
     DISTRIBUTION_STATUS = "distribution_status"
     DISTRIBUTION_WORKFLOW = "distribution_workflow"
+    DIST_CHECK = "dist_check"
     DOWNLOADS_CHECK = "downloads_check"
     GATE_DECISION = "gate_decision"
     HAS_SBOM = "has_sbom"
     HASHING_CHECK = "hashing_check"
     INTEGRITY_CHECK = "integrity_check"
+    KEYSERVER_CHECK = "keyserver_check"
+    KEYSERVER_UPLOAD = "keyserver_upload"
     KEYS_IMPORT_FILE = "keys_import_file"
     LICENSE_FILES = "license_files"
     LICENSE_HEADERS = "license_headers"
@@ -373,6 +376,8 @@ class TaskType(enum.StrEnum):
                 return "Distribution status"
             case TaskType.DISTRIBUTION_WORKFLOW:
                 return "Distribution workflow"
+            case TaskType.DIST_CHECK:
+                return "Dist release check"
             case TaskType.DOWNLOADS_CHECK:
                 return "Download availability"
             case TaskType.GATE_DECISION:
@@ -383,6 +388,10 @@ class TaskType(enum.StrEnum):
                 return "Hashing check"
             case TaskType.INTEGRITY_CHECK:
                 return "Integrity check"
+            case TaskType.KEYSERVER_CHECK:
+                return "Keyserver check"
+            case TaskType.KEYSERVER_UPLOAD:
+                return "Keyserver upload"
             case TaskType.KEYS_IMPORT_FILE:
                 return "Key import"
             case TaskType.LICENSE_FILES:
@@ -763,6 +772,11 @@ class DistHeldRelease(sqlmodel.SQLModel, table=True):
     files: list[str] = sqlmodel.Field(
         default_factory=list, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
     )
+    # The commit that put each file there, by path, as {"revision": 123, "committer": "uid"}. Per
+    # file, since files can join from later commits
+    commits: dict[str, dict[str, int | str]] = sqlmodel.Field(
+        default_factory=dict, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
+    )
     # When the commit that published it was made
     released: datetime.datetime = sqlmodel.Field(sa_column=sqlalchemy.Column(UTCDateTime, nullable=False))
     # When it left dist, by the rule that archives a catalogued release; null while it is on
@@ -827,8 +841,8 @@ class GateConfig(sqlmodel.SQLModel, table=True):
 class GateRequest(sqlmodel.SQLModel, table=True):
     id: int | None = sqlmodel.Field(default=None, primary_key=True)
     repository_id: int = sqlmodel.Field()
-    run_id: int = sqlmodel.Field()
-    run_attempt: int = sqlmodel.Field()
+    run_id: int | None = sqlmodel.Field(default=None)
+    run_attempt: int | None = sqlmodel.Field(default=None)
     head_sha: str = sqlmodel.Field()
     ref: str = sqlmodel.Field()
     actor: str = sqlmodel.Field()
@@ -919,6 +933,7 @@ class PersonalAccessToken(sqlmodel.SQLModel, table=True):
     )
     expires: datetime.datetime = sqlmodel.Field(sa_column=sqlalchemy.Column(UTCDateTime, nullable=False))
     last_used: datetime.datetime | None = sqlmodel.Field(default=None, sa_column=sqlalchemy.Column(UTCDateTime))
+    expiry_reminder_days: int | None = None
     label: str | None = None
     # System tokens are admin-minted for service callers (e.g. the .asf.yaml
     # processor). The JWTs they mint carry the fixed system identity, skip
@@ -1390,6 +1405,10 @@ Thanks,
         return "[VOTE] Release {{PROJECT_NAME}} {{VERSION}}"
 
     @property
+    def policy_finish_vote_subject_default(self) -> str:
+        return "[RESULT] [VOTE] Release {{PROJECT_NAME}} {{VERSION}} {{RESOLUTION}}"
+
+    @property
     def policy_finish_vote_default(self) -> str:
         return """Dear {{COMMITTEE}} participants,
 
@@ -1497,6 +1516,12 @@ Sincerely,
         if ((policy := self.release_policy) is None) or (policy.start_vote_template == ""):
             return self.policy_start_vote_default
         return policy.start_vote_template
+
+    @property
+    def policy_finish_vote_subject(self) -> str:
+        if ((policy := self.release_policy) is None) or (policy.finish_vote_subject == ""):
+            return self.policy_finish_vote_subject_default
+        return policy.finish_vote_subject
 
     @property
     def policy_finish_vote_template_url(self) -> str:
@@ -1833,6 +1858,7 @@ CYCLE_OVERRIDE_FIELDS: Final[frozenset[str]] = frozenset(
         "announce_release_template_url",
         "auto_archive_prior_release",
         "download_path_suffix",
+        "finish_vote_subject",
         "finish_vote_template",
         "finish_vote_template_url",
         "license_check_mode",
@@ -2504,6 +2530,7 @@ class ProjectSecurityOptions(sqlmodel.SQLModel, table=True):
     github_upload_ref_patterns: list[str] = sqlmodel.Field(
         default_factory=list, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
     )
+    keyserver_upload: bool = sqlmodel.Field(default=False)
 
 
 # SigningCertificate: Committee SigningKey
@@ -2702,6 +2729,9 @@ class Artifact(sqlmodel.SQLModel, table=True):
     classification: str | None = sqlmodel.Field(default=None, **example("source"))
     # Per-artifact SVN revision - not all artifacts in a release are added in the same commit
     svn_revision: int | None = sqlmodel.Field(default=None, index=True, **example(12345))
+    # ASF UID of whoever committed svn_revision, for files ATR didn't publish. ATR commits its own
+    # as the tool, so who published those is on the release
+    svn_committer: str | None = sqlmodel.Field(default=None, **example("user"))
     # True when the artifact came through ATR rather than being catalogued from dist
     managed: bool = sqlmodel.Field(default=False)
     # When the artifact was published: the release date for ATR, the commit date for a
@@ -2742,6 +2772,7 @@ class ReleasePolicy(sqlmodel.SQLModel, table=True):
     start_vote_subject: str = sqlmodel.Field(default="")
     start_vote_template: str = sqlmodel.Field(default="")
     start_vote_template_url: str = sqlmodel.Field(default="")
+    finish_vote_subject: str = sqlmodel.Field(default="")
     finish_vote_template: str = sqlmodel.Field(default="")
     finish_vote_template_url: str = sqlmodel.Field(default="")
     announce_release_subject: str = sqlmodel.Field(default="")
@@ -2791,6 +2822,7 @@ class ReleasePolicy(sqlmodel.SQLModel, table=True):
             start_vote_subject=self.start_vote_subject,
             start_vote_template=self.start_vote_template,
             start_vote_template_url=self.start_vote_template_url,
+            finish_vote_subject=self.finish_vote_subject,
             finish_vote_template=self.finish_vote_template,
             finish_vote_template_url=self.finish_vote_template_url,
             announce_release_subject=self.announce_release_subject,
@@ -2883,6 +2915,17 @@ class User(sqlmodel.SQLModel, table=True):
     name: str | None = sqlmodel.Field(default=None, **example("Alice Example"))
     preferences: UserPreferencesEntry = sqlmodel.Field(
         default_factory=UserPreferencesEntry, sa_column=sqlalchemy.Column(UserPreferencesJSON, nullable=False)
+    )
+
+
+class VoteIdentification(sqlmodel.SQLModel, table=True):
+    release_key: str = sqlmodel.Field(foreign_key="release.key", primary_key=True, ondelete="CASCADE")
+    asf_eid: str = sqlmodel.Field(primary_key=True)
+    voter_asf_uid: str = sqlmodel.Field()
+    asf_uid: str = sqlmodel.Field()
+    created: datetime.datetime = sqlmodel.Field(
+        default_factory=lambda: datetime.datetime.now(datetime.UTC),
+        sa_column=sqlalchemy.Column(UTCDateTime, nullable=False),
     )
 
 

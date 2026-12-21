@@ -53,6 +53,13 @@ class DistributionWorkflowStatus(schema.Strict):
     kind: Literal["distribution_workflow_status"] = schema.Field(alias="kind")
 
 
+class DistCheck(schema.Strict):
+    kind: Literal["dist_check"] = "dist_check"
+    # How many times the task has waited for files not yet on the download servers
+    attempts: int = 0
+    message: str = "Waiting to check the release files."
+
+
 class DownloadsCheck(schema.Strict):
     kind: Literal["downloads_check"] = "downloads_check"
     cursor: int = 0
@@ -69,6 +76,20 @@ class HashingCheck(schema.Strict):
     hash_algorithm: str = schema.description("The hash algorithm used")
     hash_value: str = schema.description("The hash value of the file")
     hash_file_path: str = schema.description("The path to the hash file")
+
+
+class KeyserverKey(schema.Strict):
+    fingerprint: str
+    state: Literal["checking", "uploading", "visible", "failed"]
+    since: str
+    reason: str = ""
+
+
+class KeyserverUpload(schema.Strict):
+    kind: Literal["keyserver_upload"] = "keyserver_upload"
+    revision_number: str | None = None
+    keys: list[KeyserverKey] = schema.factory(list)
+    message: str = ""
 
 
 class MessageSend(schema.Strict):
@@ -380,11 +401,13 @@ class MetadataUpdate(schema.Strict):
 Results = Annotated[
     AnnounceWhenReady
     | CapApprovalResolve
+    | DistCheck
     | DistributionStatusCheck
     | DistributionWorkflow
     | DistributionWorkflowStatus
     | DownloadsCheck
     | HashingCheck
+    | KeyserverUpload
     | Maintenance
     | MessageSend
     | MetadataUpdate
