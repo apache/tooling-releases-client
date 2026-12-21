@@ -1477,6 +1477,30 @@ def test_cli_transcripts(
         return transcript_capture(transcript_path, script_runner, fixture_config_env)
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"status": 307, "headers": {"Location": "https://example.invalid/elsewhere"}},
+        {"status": 400, "payload": {"validation_details": [{"input": {"pat": "example-pat"}}]}},
+        {"payload": {"endpoint": "/jwt/create", "asfuid": "example.uid", "jwt": "example-jwt", "expires": 1, "new": 1}},
+    ],
+    ids=["redirect", "echoed input", "unknown field"],
+)
+def test_config_jwt_refresh_keeps_credentials_private(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, response: dict[str, Any]
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "example.uid"}, "tokens": {"pat": "example-pat"}})
+
+    with aioresponses.aioresponses() as mock:
+        mock.post("https://example.invalid/api/jwt/create", **response)
+        with pytest.raises(SystemExit):
+            config.jwt_refresh()
+
+    stderr = capsys.readouterr().err
+    assert "example-pat" not in stderr
+    assert "example-jwt" not in stderr
+
+
 def test_config_set_get_roundtrip() -> None:
     cfg: dict[str, Any] = {}
     config.set_value(cfg, ["abc", "pqr"], 123)

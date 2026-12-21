@@ -30,6 +30,15 @@ if TYPE_CHECKING:
     import pathlib
 
 
+async def credential_post(url: str, args: schema.Strict, verify_ssl: bool = True) -> basic.JSON:
+    connector = None if verify_ssl else aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        async with session.post(url, json=args.model_dump(mode="json"), allow_redirects=False) as resp:
+            if resp.status != 200:
+                show.error_and_exit(f"Credential request failed: {resp.status} {url}")
+            return await resp.json()
+
+
 async def download(url: str, target: pathlib.Path, verify_ssl: bool = True) -> None:
     connector = None if verify_ssl else aiohttp.TCPConnector(ssl=False)
     try:

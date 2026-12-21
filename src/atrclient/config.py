@@ -125,11 +125,11 @@ def jwt_refresh(asf_uid: str | None = None) -> str:
     host, verify_ssl = host_get()
     url = f"https://{host}/api/jwt/create"
     args = models.api.JwtCreateArgs(asfuid=asf_uid, pat=pat_value)
-    response = asyncio.run(web.post(url, args, jwt_token=None, verify_ssl=verify_ssl))
+    response = asyncio.run(web.credential_post(url, args, verify_ssl))
     try:
         jwt_results = models.api.validate_jwt_create(response)
     except (pydantic.ValidationError, models.api.ResultsTypeError) as e:
-        show.error_and_exit(f"Unexpected API response: {response}\n{e}")
+        show.error_and_exit(f"Unexpected API response: {type(e).__name__}")
 
     with lock(write_to_disk=True) as config:
         set_value(config, ["tokens", "jwt"], jwt_results.jwt)
