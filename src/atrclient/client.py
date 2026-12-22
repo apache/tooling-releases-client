@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import cyclopts
 import jwt
 import pgpy
+import pydantic
 
 import atrclient.api as api
 import atrclient.basic as basic
@@ -1070,6 +1071,31 @@ def app_verify(url: str, /, verbose: bool = False) -> None:
     print_if_verbose("We can now try to verify the signature using the OpenPGP key from the ATR.\n")
     print_if_verbose("Note that we ignore key expiry, so we consider expired key signatures to be valid.\n")
     verify_summary(verify_provenance, signature_data, artifact_data, verbose)
+
+
+@APP_VOTE.command(name="cast", help="Cast a Trusted Vote ballot.")
+def app_vote_cast(
+    project: str,
+    version: str,
+    choice: Annotated[Literal["+1", "0", "-1"], cyclopts.Parameter(allow_leading_hyphen=True)],
+    /,
+    *,
+    comment: Annotated[str, cyclopts.Parameter(alias="-c", help="Required when voting 0 or -1.")] = "",
+) -> None:
+    try:
+        vote_cast_args = models.api.VoteCastArgs(
+            project=models.safe.ProjectKey(project),
+            version=models.safe.VersionKey(version),
+            choice=models.sql.VoteChoice(choice),
+            comment=comment,
+        )
+    except pydantic.ValidationError as e:
+        show.error_and_exit(e.errors()[0]["msg"])
+
+    result = api.vote_cast(vote_cast_args)
+    print(f"Vote cast for {project} {version}.")
+    if result.receipt_email_to:
+        print(f"Receipt sent to {', '.join(result.receipt_email_to)}.")
 
 
 @APP_VOTE.command(name="resolve", help="Resolve a vote.")

@@ -1012,6 +1012,66 @@ def test_task_wait_returns_terminal_task_from_final_poll(monkeypatch: pytest.Mon
     assert result.status == models.sql.TaskStatus.COMPLETED
 
 
+@pytest.mark.parametrize(("choice", "comment"), [("0", ""), ("-1", "   ")])
+def test_app_vote_cast_requires_comment(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, choice: str, comment: str
+) -> None:
+    with aioresponses.aioresponses() as mock:
+        args = ["cast", "test-project", "2.3.1", choice, "--comment", comment]
+        with pytest.raises(SystemExit) as exc:
+            client.APP_VOTE(args, result_action="return_value")
+        assert exc.value.code == 1
+        assert not mock.requests
+
+    assert "A comment is required" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("choice", "comment", "recipients"),
+    [
+        ("+1", "", []),
+        ("+1", "Tests passed", ["dev@example.apache.org"]),
+        ("0", "Unable to test", ["dev@example.apache.org"]),
+        ("-1", "Build failed", ["dev@example.apache.org", "user@example.apache.org"]),
+    ],
+)
+def test_app_vote_cast_submits_vote(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    choice: str,
+    comment: str,
+    recipients: list[str],
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    client.app_set("tokens.jwt", "dummy_jwt_token")
+    capsys.readouterr()
+
+    vote_url = "https://example.invalid/api/vote/cast"
+    payload = {"endpoint": "/vote/cast", "success": True, "receipt_email_to": recipients}
+    arguments = ["cast", "test-project", "2.3.1", choice]
+    if comment:
+        arguments.extend(["--comment", comment])
+
+    with aioresponses.aioresponses() as mock:
+        mock.post(vote_url, payload=payload)
+        client.APP_VOTE(arguments, result_action="return_value")
+        (requests,) = mock.requests.values()
+        (request,) = requests
+        assert request.kwargs["json"] == {
+            "project": "test-project",
+            "version": "2.3.1",
+            "choice": choice,
+            "comment": comment,
+        }
+
+    output = capsys.readouterr().out
+    assert "Vote cast for test-project 2.3.1." in output
+    if recipients:
+        assert f"Receipt sent to {', '.join(recipients)}." in output
+    else:
+        assert "Receipt sent" not in output
+
+
 def test_app_vote_start_serializes_template_defaults_and_file_body(
     capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:

@@ -332,6 +332,12 @@ def task_get(api: ApiGet, task_id: str) -> models.api.TaskGetResults:
     return models.api.validate_task_get(response)
 
 
+@post("/vote/cast")
+def vote_cast(api: ApiPost, args: models.api.VoteCastArgs) -> models.api.VoteCastResults:
+    response = api.post(args)
+    return models.api.validate_vote_cast(response)
+
+
 @post("/vote/resolve")
 def vote_resolve(api: ApiPost, args: models.api.VoteResolveArgs) -> models.api.VoteResolveResults:
     response = api.post(args)
