@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -69,16 +68,7 @@ async def get(url: str, jwt_token: str | None, verify_ssl: bool = True) -> basic
     async with aiohttp.ClientSession(connector=connector, headers=headers) as session:
         async with session.get(url) as resp:
             if resp.status != 200:
-                text = await resp.text()
-                try:
-                    error_data = json.loads(text)
-                    if isinstance(error_data, dict) and ("error" in error_data):
-                        error_message = error_data["error"]
-                        show.error_and_exit(f"{error_message} from {url}")
-                    else:
-                        show.error_and_exit(f"Request failed: {resp.status} {url}\n{text}")
-                except json.JSONDecodeError:
-                    show.error_and_exit(f"Request failed: {resp.status} {url}\n{text}")
+                show.api_error_and_exit("GET", url, resp.status, await resp.text())
             data = await resp.json()
             if not basic.is_json(data):
                 show.error_and_exit(f"Unexpected API response: {data}")
@@ -123,8 +113,7 @@ async def post_json(url: str, args: basic.JSON, jwt_token: str | None, verify_ss
 
 async def response_json_read(resp: aiohttp.ClientResponse, url: str) -> basic.JSON:
     if resp.status not in (200, 201, 202):
-        text = await resp.text()
-        show.error_and_exit(f"Error message from the API:\n{resp.status} {url}\n{text}")
+        show.api_error_and_exit("POST", url, resp.status, await resp.text())
 
     try:
         data = await resp.json()

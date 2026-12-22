@@ -179,6 +179,51 @@ def decorator_transcript_file_paths() -> list[pathlib.Path]:
     return paths
 
 
+@pytest.mark.parametrize("method", ["get", "post"])
+@pytest.mark.parametrize("output_json", [True, False])
+def test_api_error_output(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, method: str, output_json: bool
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    client.app_set("tokens.jwt", "dummy_jwt_token")
+    client.app_set("output.json", "true" if output_json else "false")
+    capsys.readouterr()
+    url = "https://example.invalid/api/vote/start"
+    payload = {"error": "Checks are still running", "request_id": "abc"}
+    with aioresponses.aioresponses() as mock, pytest.raises(SystemExit) as exc:
+        if method == "get":
+            mock.get(url, payload=payload, status=409)
+            client.app_api_get("/vote/start")
+        else:
+            mock.post(url, payload=payload, status=409)
+            client.app_vote_start("test-project", "2.3.1", mailing_list="dev@example.apache.org")
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    if output_json:
+        assert json.loads(captured.out) == payload
+        assert captured.err == f"atr: error: Request failed: 409 {url}\n"
+    else:
+        assert captured.out == ""
+        assert "Checks are still running" in captured.err
+        assert url in captured.err
+
+
+@pytest.mark.parametrize("body", ["", "not JSON", '{"error":'])
+def test_api_error_without_json(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, body: str
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}, "output": {"json": True}})
+    with aioresponses.aioresponses() as mock, pytest.raises(SystemExit) as exc:
+        mock.post("https://example.invalid/api/vote/start", body=body, status=502)
+        client.app_api_post("/vote/start")
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "502 https://example.invalid/api/vote/start" in captured.err
+    assert body in captured.err
+
+
 def test_app_checks_status_non_draft_phase(
     capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
 ) -> None:
@@ -1010,6 +1055,31 @@ def test_task_wait_returns_terminal_task_from_final_poll(monkeypatch: pytest.Mon
     result = client.task_wait(queued, 0.5)
 
     assert result.status == models.sql.TaskStatus.COMPLETED
+
+
+@pytest.mark.parametrize("output_json", [None, True, False])
+def test_app_vote_start_output(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, output_json: bool | None
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    client.app_set("tokens.jwt", "dummy_jwt_token")
+    if output_json is not None:
+        client.app_set("output.json", "true" if output_json else "false")
+    capsys.readouterr()
+    response = {
+        "endpoint": "/vote/start",
+        "task": {"id": 42, "task_type": "vote_initiate", "task_args": {}, "asf_uid": "test-user"},
+    }
+    with aioresponses.aioresponses() as mock:
+        mock.post("https://example.invalid/api/vote/start", payload=response, status=201)
+        client.app_vote_start("test-project", "2.3.1", mailing_list="dev@example.apache.org")
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    if output_json is False:
+        assert captured.out == "Vote initiation for test-project 2.3.1 (task 42) is queued.\n"
+    else:
+        assert json.loads(captured.out)["id"] == 42
 
 
 def test_app_vote_start_serializes_template_defaults_and_file_body(
