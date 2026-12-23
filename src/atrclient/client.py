@@ -35,6 +35,7 @@ import re
 import signal
 import sys
 import time
+import urllib.parse as parse
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import cyclopts
@@ -1010,8 +1011,8 @@ def app_upload(
     print(revision.model_dump_json(indent=None))
 
 
-@APP.command(name="verify", help="Verify an artifact.")
-def app_verify(url: str, /, verbose: bool = False) -> None:
+@APP.command(name="verify", help="Download an artifact, verify its signature, and save it.")
+def app_verify(project: str, version: str, url: str, target: str = ".", /, verbose: bool = False) -> None:
     def print_if_verbose(message: str) -> None:
         if verbose:
             print(message)
@@ -1032,9 +1033,11 @@ def app_verify(url: str, /, verbose: bool = False) -> None:
         print_if_verbose(signature_url)
     print_if_verbose("")
 
+    target_path = verify_target_path(target, artifact_url.split("/")[-1])
     print_if_verbose("We will now download the artifact and then the signature from these URLs.\n")
-    artifact_data = asyncio.run(web.get_url(artifact_url, verify_ssl=False))
-    signature_data = asyncio.run(web.get_url(signature_url, verify_ssl=False))
+    verify_ssl = not config.host_is_local(parse.urlsplit(url).hostname or "")
+    artifact_data = asyncio.run(web.get_url(artifact_url, verify_ssl=verify_ssl))
+    signature_data = asyncio.run(web.get_url(signature_url, verify_ssl=verify_ssl))
     if not signature_data:
         show.error_and_exit(f"Signature is empty: {signature_url}")
     artifact_hash = hashlib.sha3_256(artifact_data).hexdigest()
@@ -1053,9 +1056,11 @@ def app_verify(url: str, /, verbose: bool = False) -> None:
         signature_file_name=signature_file_name,
         signature_asc_text=signature_asc_text,
         signature_sha3_256=signature_hash,
+        project_key=models.safe.ProjectKey(project),
+        version_key=models.safe.VersionKey(version),
     )
     print_if_verbose("To get the key, we are going to send the following API request:\n")
-    dumped_json = verify_provenance_args.model_dump()
+    dumped_json = verify_provenance_args.model_dump(mode="json")
     dumped_json["signature_asc_text"] = dumped_json["signature_asc_text"][:32] + "..."
     print_if_verbose(json.dumps(dumped_json, indent=2))
     print_if_verbose("")
@@ -1069,7 +1074,13 @@ def app_verify(url: str, /, verbose: bool = False) -> None:
 
     print_if_verbose("We can now try to verify the signature using the OpenPGP key from the ATR.\n")
     print_if_verbose("Note that we ignore key expiry, so we consider expired key signatures to be valid.\n")
-    verify_summary(verify_provenance, signature_data, artifact_data, verbose)
+    fingerprint = verify_summary(verify_provenance, signature_data, artifact_data, verbose)
+    committees = ", ".join(key.committee for key in verify_provenance.committees_with_artifact)
+    print(f"Signing key: {fingerprint}")
+    print(f"Committee: {committees}")
+    with target_path.open("xb") as file:
+        file.write(artifact_data)
+    print(f"Saved to {target_path}")
 
 
 @APP_VOTE.command(name="resolve", help="Resolve a vote.")
@@ -1548,7 +1559,7 @@ def verify_summary(
     signature_data: bytes,
     artifact_data: bytes,
     verbose: bool = False,
-) -> None:
+) -> str:
     key = ForceUnexpiredOpenPGPKey()
     key.parse(bytearray(verify_provenance.key_asc_text, "latin-1"))
     sig = pgpy.PGPSignature.from_blob(signature_data)
@@ -1567,3 +1578,13 @@ def verify_summary(
         print("The signature is valid! This completes the verification process.")
     else:
         print("The signature is valid!")
+    return str(next(verification_result.good_signatures).by.fingerprint)
+
+
+def verify_target_path(target: str, name: str) -> pathlib.Path:
+    target_path = pathlib.Path(target)
+    if target_path.is_dir():
+        target_path = target_path / name
+    if target_path.exists():
+        show.error_and_exit(f"File already exists: {target_path}")
+    return target_path

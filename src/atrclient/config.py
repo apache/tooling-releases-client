@@ -82,10 +82,11 @@ def get(config: dict[str, Any], parts: list[str]) -> Any | None:
 def host_get() -> tuple[str, bool]:
     with lock() as config:
         host = config.get("atr", {}).get("host", "releases.apache.org")
-    local_domains = ["localhost.apache.org", "127.0.0.1"]
-    domain = host.split(":")[0]
-    verify_ssl = domain not in local_domains
-    return host, verify_ssl
+    return host, not host_is_local(host)
+
+
+def host_is_local(host: str) -> bool:
+    return host.split(":")[0] in {"localhost.apache.org", "127.0.0.1"}
 
 
 def jwt_get() -> str | None:

@@ -116,6 +116,8 @@ oNN5UgD7By/sRoo0u9VDkQgUEvFj+GoL2QJ0s2PrR6IWwtnKJAQ=
 -----END PGP PRIVATE KEY BLOCK-----
 """
 
+FILES: Final[pathlib.Path] = pathlib.Path(__file__).parent / "files"
+
 REVISION_00004: Final[dict[str, str | int]] = {
     "key": "test-project-2.3.1 00004",
     "release_key": "test-project-2.3.1",
@@ -1456,6 +1458,64 @@ def test_app_upload_sends_source_commit(
     assert json.loads(capsys.readouterr().out)["number"] == "00004"
 
 
+def test_app_verify_refuses_existing_target(fixture_config_env: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}})
+    url = "https://downloads.example.invalid/test/apache-test-0.2.tar.gz"
+    existing = tmp_path / "apache-test-0.2.tar.gz"
+    existing.write_bytes(b"already here")
+
+    with aioresponses.aioresponses(), pytest.raises(SystemExit):
+        client.app_verify("test", "0.2", url, str(tmp_path))
+
+    assert existing.read_bytes() == b"already here"
+
+
+def test_app_verify_rejects_tampered_artifact(fixture_config_env: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}})
+    url = "https://downloads.example.invalid/test/apache-test-0.2.tar.gz"
+
+    with aioresponses.aioresponses() as mock:
+        verify_mock(mock, url, b"tampered bytes")
+        with pytest.raises(SystemExit):
+            client.app_verify("test", "0.2", url, str(tmp_path))
+
+    assert not (tmp_path / "apache-test-0.2.tar.gz").exists()
+
+
+@pytest.mark.parametrize(("host", "verify_ssl"), [("downloads.example.invalid", True), ("127.0.0.1:8080", False)])
+def test_app_verify_saves_verified_artifact(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    host: str,
+    verify_ssl: bool,
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "tokens": {"jwt": "dummy_jwt_token"}})
+    url = f"https://{host}/test/apache-test-0.2.tar.gz"
+    artifact = (FILES / "apache-test-0.2.tar.gz").read_bytes()
+    verified: list[bool] = []
+    get_url = client.web.get_url
+
+    async def record_get_url(url: str, verify_ssl: bool = True) -> bytes:
+        verified.append(verify_ssl)
+        return await get_url(url, verify_ssl)
+
+    monkeypatch.setattr(client.web, "get_url", record_get_url)
+    with aioresponses.aioresponses() as mock:
+        requests = verify_mock(mock, url, artifact)
+        client.app_verify("test", "0.2", url, str(tmp_path))
+
+    out = capsys.readouterr().out
+    saved = tmp_path / "apache-test-0.2.tar.gz"
+    assert saved.read_bytes() == artifact
+    assert f"Saved to {saved}" in out
+    assert "Signing key: 48EEB0ADFDA464C95C7CDE751913BD07F118B758" in out
+    assert "Committee: test" in out
+    assert verified == [verify_ssl, verify_ssl]
+    assert (requests[0]["project_key"], requests[0]["version_key"]) == ("test", "0.2")
+
+
 def test_cli_version(script_runner: pytest_console_scripts.ScriptRunner) -> None:
     result = script_runner.run(["atr", "--version"])
     assert result.returncode == 0
@@ -1649,3 +1709,24 @@ def transcript_match(captures: dict[str, str], actual_output: list[str], line: s
                 got += "..."
         pytest.fail(f"Expected {line!r} but got {got}")
     return captures, actual_output
+
+
+def verify_mock(mock: aioresponses.aioresponses, url: str, artifact: bytes) -> list[Any]:
+    requests: list[Any] = []
+
+    def capture_request(url: Any, **kwargs: Any) -> aioresponses.CallbackResult:
+        requests.append(kwargs["json"])
+        return aioresponses.CallbackResult(
+            status=200,
+            payload={
+                "endpoint": "/signature/provenance",
+                "fingerprint": "0" * 40,
+                "key_asc_text": (FILES / "ATR_Test_0x1913BD07F118B758_public.asc").read_text(encoding="utf-8"),
+                "committees_with_artifact": [{"committee": "test"}],
+            },
+        )
+
+    mock.get(url, status=200, body=artifact)
+    mock.get(url + ".asc", status=200, body=(FILES / "apache-test-0.2.tar.gz.asc").read_bytes())
+    mock.post("https://example.invalid/api/signature/provenance", callback=capture_request)
+    return requests

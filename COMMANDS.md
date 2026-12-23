@@ -28,7 +28,7 @@ Usage: atr COMMAND
 │ sign          Sign a release file, optionally uploading the signature.                                               │
 │ ssh           SSH operations.                                                                                        │
 │ upload        Upload a file to a release.                                                                            │
-│ verify        Verify an artifact.                                                                                    │
+│ verify        Download an artifact, verify its signature, and save it.                                               │
 │ vote          Vote operations.                                                                                       │
 │ --help (-h)   Display this message and exit.                                                                         │
 │ --version     Display application version.                                                                           │
@@ -917,12 +917,15 @@ Upload a file to a release.
 ## atr verify
 
 ```
-Usage: atr verify URL [ARGS]
+Usage: atr verify PROJECT VERSION URL [ARGS]
 
-Verify an artifact.
+Download an artifact, verify its signature, and save it.
 
 ╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ *  URL  [required]                                                                                                   │
+│ *  PROJECT  [required]                                                                                               │
+│ *  VERSION  [required]                                                                                               │
+│ *  URL      [required]                                                                                               │
+│    TARGET   [default: .]                                                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ VERBOSE --verbose --no-verbose  [default: False]                                                                     │

@@ -101,4 +101,4 @@ If ATR says the release is still publishing, or not yet on the download servers,
 
 ## Afterwards
 
-`atr verify $URL` checks a published artifact's signature. If you get stuck, the ATR website shows the same releases and checks that the client does. `atr docs` prints the full command reference.
+`atr verify example 1.0.0 $URL $DIRECTORY` downloads a published artifact and its signature from `$URL`, checks that a key belonging to the project's committee made the signature for that version, and then saves the artifact in `$DIRECTORY`. It prints the signing key's fingerprint and the committee, it saves nothing unless the signature is valid, and it refuses to overwrite a file that is already there. Use the copy that it saves, because a copy that you downloaded separately has not been checked. If you get stuck, the ATR website shows the same releases and checks that the client does. `atr docs` prints the full command reference.
