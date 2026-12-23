@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 import aiohttp
 import pydantic
@@ -93,6 +93,25 @@ def get(path: str, bearer: bool = False) -> Callable[[Callable[..., R]], Callabl
     return decorator
 
 
+def pages_collect[T](
+    first: Sequence[T], count: int, name: str, page_get: Callable[[int], tuple[Sequence[T], int]]
+) -> Sequence[T]:
+    if len(first) == count:
+        return first
+
+    items = list(first)
+    page = first
+    while page and (len(items) < count):
+        page, total = page_get(len(items))
+        if total != count:
+            raise models.api.ResultsTypeError(f"{name.capitalize()} results changed during pagination. Please retry.")
+        items.extend(page)
+
+    if len(items) != count:
+        raise models.api.ResultsTypeError(f"Expected {count} {name}s, received {len(items)}.")
+    return items
+
+
 def post(path: str) -> Callable[[Callable[[ApiPost, A], R]], Callable[[A], R]]:
     def decorator(func: Callable[[ApiPost, A], R]) -> Callable[[A], R]:
         def wrapper(args: A) -> R:
@@ -112,21 +131,15 @@ def post(path: str) -> Callable[[Callable[[ApiPost, A], R]], Callable[[A], R]]:
 def checks_list(api: ApiGet, project: str, version: str, revision: str | None = None) -> models.api.ChecksListResults:
     response = api.get(project, version, revision=revision)
     results = models.api.validate_checks_list(response)
-    if len(results.checks) == results.count:
-        return results
 
-    checks = list(results.checks)
-    page = results
-    while page.checks and (len(checks) < results.count):
-        response = api.get(project, version, revision=str(results.checks_revision), query={"offset": len(checks)})
+    def page_get(offset: int) -> tuple[Sequence[models.sql.CheckResult], int]:
+        response = api.get(project, version, revision=str(results.checks_revision), query={"offset": offset})
         page = models.api.validate_checks_list(response)
-        if (page.checks_revision != results.checks_revision) or (page.count != results.count):
+        if page.checks_revision != results.checks_revision:
             raise models.api.ResultsTypeError("Check results changed during pagination. Please retry.")
-        checks.extend(page.checks)
+        return page.checks, page.count
 
-    if len(checks) != results.count:
-        raise models.api.ResultsTypeError(f"Expected {results.count} checks, received {len(checks)}.")
-    results.checks = checks
+    results.checks = pages_collect(results.checks, results.count, "check", page_get)
     return results
 
 
@@ -214,8 +227,13 @@ def project_get(api: ApiGet, project: str) -> models.api.ProjectGetResults:
 def project_releases(api: ApiGet, project: str) -> models.api.ProjectReleasesResults:
     response = api.get(project)
     results = models.api.validate_project_releases(response)
-    if len(results.releases) < results.count:
-        show.warning(f"showing {len(results.releases)} of {results.count} releases")
+
+    def page_get(offset: int) -> tuple[Sequence[models.sql.Release], int]:
+        response = api.get(project, query={"offset": offset})
+        page = models.api.validate_project_releases(response)
+        return page.releases, page.count
+
+    results.releases = pages_collect(results.releases, results.count, "release", page_get)
     return results
 
 
@@ -255,8 +273,13 @@ def release_paths(
 ) -> models.api.ReleasePathsResults:
     response = api.get(project, version, revision=revision)
     results = models.api.validate_release_paths(response)
-    if len(results.rel_paths) < results.count:
-        show.warning(f"showing {len(results.rel_paths)} of {results.count} paths")
+
+    def page_get(offset: int) -> tuple[Sequence[str], int]:
+        response = api.get(project, version, revision=revision, query={"offset": offset})
+        page = models.api.validate_release_paths(response)
+        return page.rel_paths, page.count
+
+    results.rel_paths = pages_collect(results.rel_paths, results.count, "path", page_get)
     return results
 
 

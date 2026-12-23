@@ -1136,12 +1136,62 @@ def test_app_vote_start_rejects_file_path_as_literal_body(
     )
 
 
-def test_app_release_list_success(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:
+@pytest.mark.parametrize(("revision", "total"), [(None, 0), ("00003", 1000), (None, 1001), ("00003", 2001)])
+def test_app_list_pages(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, revision: str | None, total: int
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    capsys.readouterr()
+    url = "https://example.invalid/api/release/paths/test-project/2.3.1"
+    if revision is not None:
+        url += f"/{revision}"
+    paths = [f"file-{i}" for i in range(total)]
+    with aioresponses.aioresponses() as mock:
+        for offset in range(0, max(1, total), 1000):
+            page_url = f"{url}?offset={offset}" if offset else url
+            payload = {"endpoint": "/release/paths", "count": total, "rel_paths": paths[offset : offset + 1000]}
+            mock.get(page_url, payload=payload)
+        client.app_list("test-project", "2.3.1", revision)
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == paths
+    assert "showing" not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("count", "paths", "error"),
+    [
+        (3, [], "Expected 3 paths, received 2"),
+        (3, ["c", "d"], "Expected 3 paths, received 4"),
+        (4, ["c"], "Path results changed"),
+    ],
+)
+def test_app_list_rejects_inconsistent_pages(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, count: int, paths: list[str], error: str
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    capsys.readouterr()
+    url = "https://example.invalid/api/release/paths/test-project/2.3.1"
+    with aioresponses.aioresponses() as mock:
+        mock.get(url, payload={"endpoint": "/release/paths", "count": 3, "rel_paths": ["a", "b"]})
+        mock.get(f"{url}?offset=2", payload={"endpoint": "/release/paths", "count": count, "rel_paths": paths})
+        with pytest.raises(SystemExit):
+            client.app_list("test-project", "2.3.1")
+
+    captured = capsys.readouterr()
+    assert error in captured.err
+    assert not captured.out
+
+
+@pytest.mark.parametrize("page_size", [1, 2])
+def test_app_release_list_success(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, page_size: int
+) -> None:
     client.app_set("atr.host", "example.invalid")
 
     releases_url = "https://example.invalid/api/project/releases/test-project"
 
-    payload = {
+    payload: dict[str, Any] = {
         "endpoint": "/project/releases",
         "count": 2,
         "releases": [
@@ -1173,7 +1223,10 @@ def test_app_release_list_success(capsys: pytest.CaptureFixture[str], fixture_co
     }
 
     with aioresponses.aioresponses() as mock:
-        mock.get(releases_url, status=200, payload=payload)
+        releases = payload["releases"]
+        mock.get(releases_url, payload={**payload, "releases": releases[:page_size]})
+        if page_size == 1:
+            mock.get(f"{releases_url}?offset=1", payload={**payload, "releases": releases[1:]})
 
         client.app_release_list("test-project")
 
