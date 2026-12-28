@@ -36,6 +36,7 @@ import signal
 import sys
 import time
 import urllib.parse as parse
+import webbrowser
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import cyclopts
@@ -45,6 +46,7 @@ import pgpy
 import atrclient.api as api
 import atrclient.basic as basic
 import atrclient.config as config
+import atrclient.login as login
 import atrclient.models as models
 import atrclient.show as show
 import atrclient.sign as sign
@@ -755,6 +757,32 @@ def app_list(project: str, version: str, revision: str | None = None, /) -> None
     releases_paths = api.release_paths(project, version, revision)
     for rel_path in releases_paths.rel_paths:
         print(rel_path)
+
+
+@APP.command(name="login", help="Sign in through your browser, and store a new PAT and JWT in config.")
+def app_login(
+    *,
+    no_browser: Annotated[
+        bool,
+        cyclopts.Parameter(name="--no-browser", negative="", help="Print the sign in address instead of opening it."),
+    ] = False,
+    timeout: Annotated[
+        int, cyclopts.Parameter(name="--timeout", help="How many seconds to wait for you to approve in the browser.")
+    ] = 300,
+) -> None:
+    host, _ = config.host_get()
+    attempt = login.attempt_new()
+    with login.Listener(attempt) as listener:
+        url = login.approval_url(host, listener.server_port, attempt)
+        if no_browser or (not webbrowser.open(url)):
+            print("Open this address in a browser on this computer:")
+        else:
+            print("Your browser should open this address. If it does not, open it yourself on this computer:")
+        print(f"\n  {url}\n")
+        print(f"Waiting for you to sign in to {host} and approve...", flush=True)
+        code = login.code_wait(listener, timeout)
+    results = config.login_exchange(code, attempt.verifier)
+    print(login_summary(results.asfuid, results.jwt))
 
 
 @APP_RELEASE.command(name="commit", help="Set the commit that the source archives of a draft were built from.")
@@ -1518,6 +1546,18 @@ def task_wait(task: models.sql.Task, timeout: float) -> models.sql.Task:
     if task.status == models.sql.TaskStatus.FAILED:
         show.error_and_exit(f"Task {task.id} failed: {task.error}")
     return task
+
+
+def login_summary(asf_uid: str, jwt_value: str) -> str:
+    payload = jwt.decode(jwt_value, options={"verify_signature": False})
+    return "\n".join(
+        [
+            f"Signed in as {asf_uid} on {config.host_get()[0]}.",
+            f"A new personal access token and a JWT are stored in: {config.path()}",
+            f"The JWT expires on {timestamp_format(payload.get('exp'))}, and the client renews it automatically.",
+            "The token is listed on the Tokens page of the ATR site, where you can revoke it.",
+        ]
+    )
 
 
 def jwt_summary(jwt_value: str) -> str:

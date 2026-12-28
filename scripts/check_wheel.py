@@ -27,6 +27,7 @@ _PACKAGE: Final = (
     "atrclient/basic.py",
     "atrclient/client.py",
     "atrclient/config.py",
+    "atrclient/login.py",
     "atrclient/models/__init__.py",
     "atrclient/models/api.py",
     "atrclient/models/args.py",

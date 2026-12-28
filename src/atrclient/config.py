@@ -138,6 +138,25 @@ def jwt_refresh(asf_uid: str | None = None) -> str:
     return jwt_results.jwt
 
 
+def login_exchange(code: str, verifier: str) -> models.api.ClientLoginResults:
+    """Exchange the one-time code of a browser sign in for a PAT and a JWT, and store both."""
+    host, verify_ssl = host_get()
+    url = f"https://{host}/api/client/login"
+    args = models.api.ClientLoginArgs(code=code, verifier=verifier)
+    response = asyncio.run(web.credential_post(url, args, verify_ssl))
+    try:
+        results = models.api.validate_client_login(response)
+    except (pydantic.ValidationError, models.api.ResultsTypeError) as e:
+        show.error_and_exit(f"Unexpected API response: {type(e).__name__}")
+
+    with lock(write_to_disk=True) as config:
+        set_value(config, ["asf", "uid"], results.asfuid)
+        set_value(config, ["tokens", "pat"], results.pat)
+        set_value(config, ["tokens", "jwt"], results.jwt)
+
+    return results
+
+
 def jwt_usable() -> str:
     with lock() as config:
         config_asf_uid = get(config, ["asf", "uid"])
