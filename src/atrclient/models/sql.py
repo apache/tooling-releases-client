@@ -96,6 +96,20 @@ class ApprovalStatus(enum.StrEnum):
     FAILED = "failed"
 
 
+class BannerLevel(enum.StrEnum):
+    # What kind of message the site banner carries, which decides its colour
+    INFO = "info"
+    NEUTRAL = "neutral"
+    SUCCESS = "success"
+    WARNING = "warning"
+    DANGER = "danger"
+
+    @property
+    def alert_class(self) -> str:
+        # Bootstrap calls its grey "secondary", and names the other alerts as we do
+        return "alert-secondary" if (self is BannerLevel.NEUTRAL) else f"alert-{self.value}"
+
+
 class CheckResultStatus(enum.StrEnum):
     BLOCKER = "blocker"
     CONCERN = "concern"
@@ -246,9 +260,13 @@ class KeysMode(enum.StrEnum):
 
 
 class LicenseCheckMode(enum.StrEnum):
-    BOTH = "Both"
-    LIGHTWEIGHT = "Lightweight"
     RAT = "RAT"
+    LIGHTWEIGHT = "Lightweight"
+    PRE_CHECKED = "Pre-checked"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "LicenseCheckMode | None":
+        return cls.RAT if (value == "Both") else None
 
 
 class NotificationLevel(enum.StrEnum):
@@ -749,6 +767,9 @@ class Banner(sqlmodel.SQLModel, table=True):
     set_at: datetime.datetime = sqlmodel.Field(
         default_factory=lambda: datetime.datetime.now(datetime.UTC),
         sa_column=sqlalchemy.Column(UTCDateTime, nullable=False),
+    )
+    level: BannerLevel = sqlmodel.Field(
+        default=BannerLevel.INFO, sa_column_kwargs={"server_default": BannerLevel.INFO.name}
     )
 
 
@@ -1554,7 +1575,7 @@ Sincerely,
     @property
     def policy_license_check_mode(self) -> LicenseCheckMode:
         if (policy := self.release_policy) is None:
-            return LicenseCheckMode.BOTH
+            return LicenseCheckMode.RAT
         return policy.license_check_mode
 
     @property
@@ -2784,7 +2805,7 @@ class ReleasePolicy(sqlmodel.SQLModel, table=True):
     source_artifact_paths: list[str] = sqlmodel.Field(
         default_factory=list, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
     )
-    license_check_mode: LicenseCheckMode = sqlmodel.Field(default=LicenseCheckMode.BOTH)
+    license_check_mode: LicenseCheckMode = sqlmodel.Field(default=LicenseCheckMode.RAT)
     source_excludes_lightweight: list[str] = sqlmodel.Field(
         default_factory=list, sa_column=sqlalchemy.Column(sqlalchemy.JSON, nullable=False)
     )

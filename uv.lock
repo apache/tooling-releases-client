@@ -202,7 +202,7 @@ wheels = [
 
 [[package]]
 name = "apache-trusted-releases"
-version = "0.20261229.1520"
+version = "0.20261229.1522"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

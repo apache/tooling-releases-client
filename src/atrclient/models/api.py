@@ -76,23 +76,6 @@ class CatalogArtifact(schema.Strict):
         return datetime.datetime.fromisoformat(v) if isinstance(v, str) else v
 
 
-class CatalogChecks(schema.Strict):
-    # Check results for the release's files, counted by status after the project's ignores
-    notes: int
-    suggestions: int
-    concerns: int
-    blockers: int
-    exceptions: int
-    # When ATR checked the files on dist, for a release it didn't publish. None for one it did,
-    # which it checked before the vote
-    checked: datetime.datetime | None = None
-
-    @pydantic.field_validator("checked", mode="before")
-    @classmethod
-    def checked_from_iso(cls, v):
-        return datetime.datetime.fromisoformat(v) if isinstance(v, str) else v
-
-
 class CatalogDistribution(schema.Strict):
     # The platform's display name, such as "Maven Central"
     platform: str
@@ -154,7 +137,7 @@ class CatalogVersion(schema.Strict):
     # The ballots ATR holds, present only for releases passed by a streamlined vote.
     vote: CatalogVote | None = None
     # ATR's check results, present only for releases whose files came through ATR.
-    checks: CatalogChecks | None = None
+    checks_url: str | None = None
     # The packages the release was published as elsewhere, as declared to ATR
     distributions: Sequence[CatalogDistribution] = ()
     artifacts: Sequence[CatalogArtifact]
@@ -478,6 +461,17 @@ class KeyGetResults(schema.Strict):
     key: sql.SigningCertificate
 
 
+class KeyPrimaryOrSubkey(schema.Subset):
+    fingerprint: str = schema.example("0123456789abcdef0123456789abcdef01234567")
+    is_primary: bool
+    can_sign: bool = schema.description("Whether its algorithm and flags allow signing, even if expired or revoked.")
+    created: datetime.datetime
+    expires: datetime.datetime | None = schema.description(
+        "When the key expires, which for a subkey is no later than its primary. Null when no expiry was found."
+    )
+    revoked: bool = schema.description("Whether ATR found a revocation of the key or its primary.")
+
+
 class KeysUploadArgs(schema.Strict):
     filetext: str = schema.example("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n...\n-----END PGP PUBLIC KEY BLOCK-----\n")
     committee: str = schema.example("example")
@@ -512,9 +506,24 @@ class KeysUploadResults(schema.Strict):
     warnings: list[str] = schema.factory(list)
 
 
+class KeysUserKey(schema.Subset):
+    fingerprint: str = schema.example("0123456789abcdef0123456789abcdef01234567")
+    latest_self_signature: datetime.datetime | None = None
+    primary_declared_uid: str | None = schema.example("User <user@example.org>")
+    secondary_declared_uids: list[str] = schema.default_example([], ["User <user@example.net>"])
+    apache_uid: str | None = schema.example("user")
+    ascii_armored_key: str = schema.example(
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n...\n-----END PGP PUBLIC KEY BLOCK-----\n"
+    )
+    deleted: datetime.datetime | None = None
+    historic_use: bool = False
+    committee_keys: list[str] | None = schema.default_example(None, ["example"])
+    primary_and_subkeys: list[KeyPrimaryOrSubkey] | None = None
+
+
 class KeysUserResults(schema.Strict):
     endpoint: Literal["/keys/user"] = schema.alias("endpoint")
-    keys: Sequence[sql.SigningCertificate]
+    keys: Sequence[KeysUserKey]
 
 
 class ProjectGetResults(schema.Strict):
