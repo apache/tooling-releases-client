@@ -138,16 +138,31 @@ def jwt_refresh(asf_uid: str | None = None) -> str:
     return jwt_results.jwt
 
 
-def login_exchange(code: str, verifier: str) -> models.api.ClientLoginResults:
-    """Exchange the one-time code of a browser sign in for a PAT and a JWT, and store both."""
+def login_exchange(code: str, verifier: str, expected_uid: str | None = None) -> models.api.ClientLoginResults:
+    """Exchange the one-time code of a browser sign in for a PAT and a JWT, and store both.
+
+    With expected_uid, nothing is stored unless that is the account that approved the sign in."""
     host, verify_ssl = host_get()
     url = f"https://{host}/api/client/login"
-    args = models.api.ClientLoginArgs(code=code, verifier=verifier)
+    try:
+        # The model checks the form of the code before anything is sent
+        args = models.api.ClientLoginArgs(code=code, verifier=verifier, replaces=login_replaceable_pat(host))
+    except pydantic.ValidationError:
+        show.error_and_exit("The browser brought something that is not a sign in code.")
     response = asyncio.run(web.credential_post(url, args, verify_ssl))
     try:
         results = models.api.validate_client_login(response)
     except (pydantic.ValidationError, models.api.ResultsTypeError) as e:
         show.error_and_exit(f"Unexpected API response: {type(e).__name__}")
+
+    # The sign in address can be read by other users of this computer while the browser starts, and
+    # one of them could have approved it as themselves. Their account must not become this client's
+    if (expected_uid is not None) and (results.asfuid != expected_uid):
+        show.error_and_exit(
+            f"The sign in was approved as {results.asfuid}, not as {expected_uid}, so nothing was stored."
+            f" If that is your account, run 'atr login {results.asfuid}'."
+            " The token that ATR made is listed on its Tokens page, where its owner can revoke it."
+        )
 
     with lock(write_to_disk=True) as config:
         set_value(config, ["asf", "uid"], results.asfuid)
@@ -155,6 +170,23 @@ def login_exchange(code: str, verifier: str) -> models.api.ClientLoginResults:
         set_value(config, ["tokens", "jwt"], results.jwt)
 
     return results
+
+
+def login_replaceable_pat(host: str) -> str | None:
+    """The stored PAT, if the stored JWT shows that it is for this host. ATR revokes it after a new sign in."""
+    # The configuration does not say which host a PAT is for, and it must not be sent to another one
+    with lock() as config:
+        pat_value = get(config, ["tokens", "pat"])
+        jwt_value = get(config, ["tokens", "jwt"])
+    if (not isinstance(pat_value, str)) or (not isinstance(jwt_value, str)):
+        return None
+    try:
+        payload = jwt.decode(jwt_value, options={"verify_signature": False})
+    except jwt.PyJWTError:
+        return None
+    if (not isinstance(payload, dict)) or (payload.get("iss") != f"https://{host}/"):
+        return None
+    return pat_value
 
 
 def jwt_usable() -> str:

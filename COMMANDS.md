@@ -671,10 +671,13 @@ List all files within a release.
 ## atr login
 
 ```
-Usage: atr login [OPTIONS]
+Usage: atr login [OPTIONS] [ARGS]
 
 Sign in through your browser, and store a new PAT and JWT in config.
 
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ASF-UID  The ASF UID to sign in as, which defaults to asf.uid in config if that is set.                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ --no-browser  Print the sign in address instead of opening it. [default: False]                                      │
 │ --timeout     How many seconds to wait for you to approve in the browser. [default: 300]                             │

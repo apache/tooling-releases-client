@@ -40,6 +40,9 @@ import atrclient.show as show
 # The IP literal and not "localhost", as RFC 8252 section 8.3 recommends. ATR sends the browser here
 CALLBACK_HOST: Final[str] = "127.0.0.1"
 CALLBACK_PATH: Final[str] = "/callback"
+# How long one connection to the listener may take to send its request. Without a limit, a connection
+# that sends nothing would hold the listener, and the wait for the sign in would never time out
+REQUEST_TIMEOUT: float = 5.0
 
 _PAGE: Final[str] = """<!doctype html>
 <html lang="en">
@@ -90,7 +93,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._reply(400, "This is not the sign in that the atr client is waiting for.")
             return
         listener.code = code
-        self._reply(200, "The atr client has what it needs. You can close this tab and go back to your terminal.")
+        # The client still has to exchange the code, which can fail, so this does not say that it worked
+        self._reply(200, "Your approval has reached the atr client. Go back to your terminal to see the result.")
+
+    def setup(self) -> None:
+        super().setup()
+        # Reads of the request then give up, and the base class closes the connection
+        self.connection.settimeout(REQUEST_TIMEOUT)
 
     def log_message(self, format: str, *args: object) -> None:
         # The default writes the request line to stderr, and the request line has the code in it
@@ -107,10 +116,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def approval_url(host: str, port: int, attempt: Attempt) -> str:
-    """The page on ATR where the user approves the sign in."""
-    query = urllib.parse.urlencode({"port": port, "state": attempt.state, "challenge": attempt.challenge})
-    return f"https://{host}/tokens/client?{query}"
+def approval_url(host: str, port: int, attempt: Attempt, asf_uid: str | None = None) -> str:
+    """The page on ATR where the user approves the sign in. With asf_uid, only that account can approve."""
+    params: dict[str, str | int] = {"port": port, "state": attempt.state, "challenge": attempt.challenge}
+    if asf_uid:
+        params["uid"] = asf_uid
+    return f"https://{host}/tokens/client?{urllib.parse.urlencode(params)}"
 
 
 def attempt_new() -> Attempt:
@@ -132,6 +143,7 @@ def code_wait(listener: Listener, timeout: float) -> str:
         if remaining <= 0:
             show.error_and_exit("Timed out waiting for the sign in to be approved in the browser.")
         # One request at a time, so that a request that is not the right one does not end the wait
+        # This is how long to wait for a connection. REQUEST_TIMEOUT limits each one that is made
         listener.timeout = min(remaining, 1.0)
         listener.handle_request()
     return listener.code

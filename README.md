@@ -28,6 +28,8 @@ The ATR API is not stable, so please do not rely on its schema. The client CLI i
 
    The `atr login` command opens the ATR site in your browser. Sign in there with your ASF account and approve, and the client stores your ASF ID, a new personal access token (PAT), and a JWT in its configuration file. ATR emails you when the PAT is created, and you can revoke it on the Tokens page of the ATR site. The browser has to be on the same computer as the client, because ATR hands the result to the client on a local port.
 
+   The first time, check the account that the client says it has signed in as. After that, `atr login` only accepts the account in `asf.uid`, and ATR revokes the PAT of your previous `atr login` when it issues the new one. To change account, name it: `atr login <asf id>`. Do not share the address that your browser is sent to after you approve.
+
    On a computer without a browser, such as a server that you reach over SSH, or in a script, create a PAT on the Tokens page of the ATR site and configure the client by hand instead:
 
    ```

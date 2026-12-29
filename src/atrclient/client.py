@@ -761,6 +761,11 @@ def app_list(project: str, version: str, revision: str | None = None, /) -> None
 
 @APP.command(name="login", help="Sign in through your browser, and store a new PAT and JWT in config.")
 def app_login(
+    asf_uid: Annotated[
+        str | None,
+        cyclopts.Parameter(help="The ASF UID to sign in as, which defaults to asf.uid in config if that is set."),
+    ] = None,
+    /,
     *,
     no_browser: Annotated[
         bool,
@@ -771,18 +776,23 @@ def app_login(
     ] = 300,
 ) -> None:
     host, _ = config.host_get()
+    with config.lock() as cfg:
+        previous_uid = config.get(cfg, ["asf", "uid"])
+    # Without an account to expect, the sign in is as whichever account approves it
+    expected_uid = asf_uid or previous_uid
     attempt = login.attempt_new()
     with login.Listener(attempt) as listener:
-        url = login.approval_url(host, listener.server_port, attempt)
+        url = login.approval_url(host, listener.server_port, attempt, expected_uid)
         if no_browser or (not webbrowser.open(url)):
             print("Open this address in a browser on this computer:")
         else:
             print("Your browser should open this address. If it does not, open it yourself on this computer:")
         print(f"\n  {url}\n")
-        print(f"Waiting for you to sign in to {host} and approve...", flush=True)
+        who = f" as {expected_uid}" if expected_uid else ""
+        print(f"Waiting for you to sign in to {host}{who} and approve...", flush=True)
         code = login.code_wait(listener, timeout)
-    results = config.login_exchange(code, attempt.verifier)
-    print(login_summary(results.asfuid, results.jwt))
+    results = config.login_exchange(code, attempt.verifier, expected_uid)
+    print(login_summary(results.asfuid, results.expires, previous_uid))
 
 
 @APP_RELEASE.command(name="commit", help="Set the commit that the source archives of a draft were built from.")
@@ -1548,16 +1558,20 @@ def task_wait(task: models.sql.Task, timeout: float) -> models.sql.Task:
     return task
 
 
-def login_summary(asf_uid: str, jwt_value: str) -> str:
-    payload = jwt.decode(jwt_value, options={"verify_signature": False})
-    return "\n".join(
+def login_summary(asf_uid: str, jwt_expires: int, previous_uid: str | None = None) -> str:
+    lines = [f"Signed in as {asf_uid} on {config.host_get()[0]}."]
+    if previous_uid and (previous_uid != asf_uid):
+        lines.append(f"Note: this client was configured as {previous_uid} before, and now acts as {asf_uid}.")
+    elif not previous_uid:
+        lines.append("Check that this is your account: no ASF UID was configured for the sign in to be held to.")
+    lines.extend(
         [
-            f"Signed in as {asf_uid} on {config.host_get()[0]}.",
             f"A new personal access token and a JWT are stored in: {config.path()}",
-            f"The JWT expires on {timestamp_format(payload.get('exp'))}, and the client renews it automatically.",
+            f"The JWT expires on {timestamp_format(jwt_expires)}, and the client renews it automatically.",
             "The token is listed on the Tokens page of the ATR site, where you can revoke it.",
         ]
     )
+    return "\n".join(lines)
 
 
 def jwt_summary(jwt_value: str) -> str:
