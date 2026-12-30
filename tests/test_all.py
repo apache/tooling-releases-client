@@ -762,6 +762,80 @@ def test_app_release_list_not_found(capsys: pytest.CaptureFixture[str], fixture_
             client.app_release_list("nonexistent-project")
 
 
+def _fake_rsync(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, script: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    rsync_path = bin_dir / "rsync"
+    rsync_path.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+    rsync_path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+
+def test_app_rsync_reports_refused_ssh_key(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    client.app_set("atr.host", "example.invalid:8080")
+    client.app_set("asf.uid", "example")
+    _fake_rsync(monkeypatch, tmp_path, 'echo "example@example.invalid: Permission denied (publickey)." >&2\nexit 255')
+
+    with pytest.raises(SystemExit) as exc_info:
+        client.app_rsync("test-project", "2.3.1")
+
+    assert exc_info.value.code == 255
+    assert capsys.readouterr().err == (
+        "atr: warning: example@example.invalid: Permission denied (publickey).\n"
+        "atr: error: ATR refused your SSH key. You can add an SSH key at https://example.invalid:8080/keys/ssh/add\n"
+    )
+
+
+def test_app_rsync_reports_other_failures(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    client.app_set("asf.uid", "example")
+    _fake_rsync(monkeypatch, tmp_path, "exit 23")
+
+    with pytest.raises(SystemExit) as exc_info:
+        client.app_rsync("test-project", "2.3.1")
+
+    assert exc_info.value.code == 23
+    assert capsys.readouterr().err == "atr: error: rsync failed with exit code 23.\n"
+
+
+def test_app_rsync_reports_missing_rsync(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    client.app_set("asf.uid", "example")
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    with pytest.raises(SystemExit):
+        client.app_rsync("test-project", "2.3.1")
+
+    assert capsys.readouterr().err == "atr: error: Could not find rsync. Please install it and try again.\n"
+
+
+def test_app_rsync_succeeds_quietly(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    client.app_set("asf.uid", "example")
+    _fake_rsync(monkeypatch, tmp_path, "exit 0")
+
+    client.app_rsync("test-project", "2.3.1")
+
+    assert capsys.readouterr().err == ""
+
+
 def test_app_sbom_generate_wait_polls_until_completed(
     capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
 ) -> None:
