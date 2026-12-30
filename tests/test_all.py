@@ -977,6 +977,25 @@ def test_app_login_stores_nothing_when_the_exchange_fails(
     stderr = capsys.readouterr().err
     assert "example-pat" not in stderr
     assert "example-jwt" not in stderr
+    # A refused exchange, such as of an expired code, says what to do about it
+    if "status" in response:
+        assert f"Credential request failed: {response['status']} https://example.invalid/api/client/login" in stderr
+        assert "Run 'atr login' to start a new one." in stderr
+
+
+@pytest.mark.parametrize("asf_uid", ["Alice", "a", "alice smith", "alice&port=1", "../alice"])
+def test_app_login_refuses_an_argument_that_is_not_an_asf_uid(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch, asf_uid: str
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}})
+    monkeypatch.setattr(client.webbrowser, "open", lambda _url: pytest.fail("the browser was opened"))
+
+    with pytest.raises(SystemExit):
+        client.app_login(asf_uid, timeout=0)
+
+    captured = capsys.readouterr()
+    assert "Not an ASF UID: " in captured.err
+    assert "tokens/client" not in captured.out
 
 
 def test_app_login_sends_nothing_when_the_code_is_not_a_code(

@@ -10,14 +10,20 @@ Install the client:
 uv tool install "apache-trusted-releases @ git+https://github.com/apache/tooling-releases-client"
 ```
 
-Create a PAT on ATR's [Tokens page](https://releases.apache.org/tokens), then set your ASF UID and enter the PAT at the prompt. The prompt won't echo what you type in.
+Sign in:
+
+```
+atr login
+```
+
+This opens ATR in your browser. Sign in there with your ASF account, check that the page names your account, and approve. The client then stores your ASF UID and a new PAT. That's all the authentication that you need to do, until your PAT expires. When it does, run `atr login` again.
+
+The browser has to be on the same computer as the client. If it can't be, create a PAT on ATR's [Tokens page](https://releases.apache.org/tokens) instead, then set your ASF UID and enter the PAT at the prompt. The prompt won't echo what you type in.
 
 ```
 atr set asf.uid $YOUR_ASF_UID
 atr set tokens.pat
 ```
-
-That's all the authentication that you need to do, until your PAT expires.
 
 Ensure that your public signing key is registered with your committee if it isn't already:
 

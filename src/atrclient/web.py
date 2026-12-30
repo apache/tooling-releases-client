@@ -30,12 +30,18 @@ if TYPE_CHECKING:
     import pathlib
 
 
-async def credential_post(url: str, args: schema.Strict, verify_ssl: bool = True) -> basic.JSON:
+async def credential_post(
+    url: str, args: schema.Strict, verify_ssl: bool = True, failure_hint: str | None = None
+) -> basic.JSON:
+    """POST credentials, and exit on any failure without printing what was sent or received.
+
+    failure_hint is added to the error, to tell the user what to do next."""
     connector = None if verify_ssl else aiohttp.TCPConnector(ssl=False)
     async with aiohttp.ClientSession(connector=connector) as session:
         async with session.post(url, json=args.model_dump(mode="json"), allow_redirects=False) as resp:
             if resp.status != 200:
-                show.error_and_exit(f"Credential request failed: {resp.status} {url}")
+                hint = f"\n{failure_hint}" if failure_hint else ""
+                show.error_and_exit(f"Credential request failed: {resp.status} {url}{hint}")
             return await resp.json()
 
 

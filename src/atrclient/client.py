@@ -779,7 +779,10 @@ def app_login(
     with config.lock() as cfg:
         previous_uid = config.get(cfg, ["asf", "uid"])
     # Without an account to expect, the sign in is as whichever account approves it
-    expected_uid = asf_uid or previous_uid
+    try:
+        expected_uid = str(models.safe.AsfUid(asf_uid)) if asf_uid else previous_uid
+    except ValueError as e:
+        show.error_and_exit(f"Not an ASF UID: {e}")
     attempt = login.attempt_new()
     with login.Listener(attempt) as listener:
         url = login.approval_url(host, listener.server_port, attempt, expected_uid)

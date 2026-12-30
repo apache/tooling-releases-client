@@ -149,7 +149,9 @@ def login_exchange(code: str, verifier: str, expected_uid: str | None = None) ->
         args = models.api.ClientLoginArgs(code=code, verifier=verifier, replaces=login_replaceable_pat(host))
     except pydantic.ValidationError:
         show.error_and_exit("The browser brought something that is not a sign in code.")
-    response = asyncio.run(web.credential_post(url, args, verify_ssl))
+    # A sign in code lasts two minutes and works once, so a failure here cannot be tried again with it
+    hint = "The sign in was not completed, and its code cannot be used again. Run 'atr login' to start a new one."
+    response = asyncio.run(web.credential_post(url, args, verify_ssl, failure_hint=hint))
     try:
         results = models.api.validate_client_login(response)
     except (pydantic.ValidationError, models.api.ResultsTypeError) as e:

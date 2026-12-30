@@ -4,7 +4,7 @@
 
 ## Summary
 
-[Get a PAT from the Tokens page](https://releases.apache.org/tokens) and [install uv](https://docs.astral.sh/uv/getting-started/installation/).
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```
 git clone https://github.com/apache/tooling-releases-client
@@ -13,7 +13,13 @@ uv run atr --version
 alias atr="uv run atr"
 ```
 
-Now you have an `atr` command. Set a couple of required configuration values. The second command prompts for your PAT without echoing it.
+Now you have an `atr` command. Sign in, which opens ATR in your browser for you to approve:
+
+```
+atr login
+```
+
+If the browser can't be on the same computer as the client, [get a PAT from the Tokens page](https://releases.apache.org/tokens) and set a couple of configuration values instead. The second command prompts for your PAT without echoing it.
 
 ```
 atr set asf.uid "$ASF_UID"
@@ -74,7 +80,17 @@ This will place the `atr` command in the directory that `pip3` is configured to 
 
 ### Configuration
 
-Add your ASF UID and PAT to configuration.
+The quickest way to configure the client is to sign in through your browser.
+
+```
+atr login
+```
+
+This opens ATR's approval page in your browser, and waits. Sign in to ATR with ASF OAuth if you aren't signed in already, check that the page names your account, and press "Approve sign in". ATR creates a PAT for the client, emails you to say so, and sends your browser to a local address that the client is listening on. Do not share that address. The client then stores your ASF UID, the PAT, and a JWT in its configuration. With this method you do not need to generate a PAT on the Tokens page yourself, as described under Installation above.
+
+The first time, check the account that the client says it has signed in as. After that, `atr login` only accepts the account in `asf.uid`, and ATR revokes the PAT of your previous `atr login` when it issues the new one. To sign in as another account, name it, as in `atr login "$ASF_UID"`.
+
+The browser has to be on the same computer as the client. On a computer without one, such as a server that you reach over SSH, or in a script, add your ASF UID and a PAT from the Tokens page to configuration by hand.
 
 ```
 atr set asf.uid "$ASF_UID"
