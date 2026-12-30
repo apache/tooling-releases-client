@@ -25,9 +25,14 @@ import pathlib
 import re
 import shlex
 import shutil
+import socket
 import tempfile
+import threading
 import time
 import types
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import TYPE_CHECKING, Any, Final
 
 import aioresponses
@@ -37,6 +42,7 @@ import pytest
 
 import atrclient.client as client
 import atrclient.config as config
+import atrclient.login as login
 import atrclient.models as models
 import atrclient.sign as sign
 
@@ -748,6 +754,328 @@ def test_app_jwt_refresh_show_token_prints_only_token(
         client.app_jwt_refresh(show_token=True)
 
     assert capsys.readouterr().out == f"{token}\n"
+
+
+LOGIN_CODE: Final[str] = "c" * 43
+
+
+def login_browser(monkeypatch: pytest.MonkeyPatch, code: str = LOGIN_CODE) -> dict[str, str]:
+    """Stand in for the browser and ATR's approval page: go straight to the callback with a code."""
+    seen: dict[str, str] = {}
+
+    def open_url(url: str) -> bool:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        seen.update({"url": url} | {key: values[0] for key, values in query.items()})
+        callback = urllib.parse.urlencode({"code": code, "state": seen["state"]})
+        target = f"http://127.0.0.1:{seen['port']}/callback?{callback}"
+        threading.Thread(target=lambda: urllib.request.urlopen(target).read(), daemon=True).start()
+        return True
+
+    monkeypatch.setattr(client.webbrowser, "open", open_url)
+    return seen
+
+
+def login_exchange_mock(mock: aioresponses.aioresponses, asf_uid: str = "alice") -> tuple[str, dict[str, Any]]:
+    """Have the exchange succeed as asf_uid. Returns the JWT, and what the client will have sent."""
+    token = login_jwt(asf_uid)
+    payload = {"endpoint": "/client/login", "asfuid": asf_uid, "pat": "new-pat", "jwt": token, "expires": 1713547200}
+    exchanged: dict[str, Any] = {}
+
+    def exchange(_url: Any, **kwargs: Any) -> aioresponses.CallbackResult:
+        exchanged.update(kwargs["json"])
+        return aioresponses.CallbackResult(status=200, payload=payload)
+
+    mock.post("https://example.invalid/api/client/login", callback=exchange)
+    return token, exchanged
+
+
+def login_get(listener: login.Listener, path: str, host: str | None = None) -> int:
+    """Send one request to a listener that serves it on another thread, and return the status."""
+    server = threading.Thread(target=listener.handle_request)
+    server.start()
+    request = urllib.request.Request(f"http://127.0.0.1:{listener.server_port}{path}")
+    if host is not None:
+        request.add_header("Host", host)
+    try:
+        with urllib.request.urlopen(request) as response:
+            return response.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    finally:
+        server.join()
+
+
+def login_jwt(asf_uid: str, host: str = "example.invalid") -> str:
+    claims = {"sub": asf_uid, "iss": f"https://{host}/", "iat": 1713545400, "exp": 1713547200}
+    return pyjwt.encode(claims, "test-secret-key-of-at-least-32-bytes", algorithm="HS256")
+
+
+def test_app_login_first_time_stores_credentials_without_printing_them(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}})
+
+    seen = login_browser(monkeypatch)
+    with aioresponses.aioresponses() as mock:
+        token, exchanged = login_exchange_mock(mock)
+        client.app_login(timeout=10)
+
+    # The browser is sent to ATR with the challenge, and only the exchange has the verifier
+    assert seen["url"].startswith("https://example.invalid/tokens/client?port=")
+    assert set(seen) == {"url", "port", "state", "challenge"}
+    assert exchanged == {"code": LOGIN_CODE, "verifier": exchanged["verifier"], "replaces": None}
+    assert login.challenge(exchanged["verifier"]) == seen["challenge"]
+    assert exchanged["verifier"] not in seen["url"]
+
+    assert config.read() == {
+        "atr": {"host": "example.invalid"},
+        "asf": {"uid": "alice"},
+        "tokens": {"pat": "new-pat", "jwt": token},
+    }
+    captured = capsys.readouterr()
+    assert seen["url"] in captured.out
+    assert "Waiting for you to sign in to example.invalid and approve..." in captured.out
+    assert "Signed in as alice on example.invalid." in captured.out
+    # There was no account for the sign in to be held to, and the client says so
+    assert "Check that this is your account" in captured.out
+    assert "The JWT expires on 19 Apr 2024 at 17:20:00 UTC" in captured.out
+    assert f"stored in: {fixture_config_env}" in captured.out
+    for secret in ("new-pat", token, exchanged["verifier"], LOGIN_CODE):
+        assert secret not in captured.out + captured.err
+
+
+def test_app_login_again_expects_the_configured_account_and_replaces_its_pat(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.write(
+        {
+            "atr": {"host": "example.invalid"},
+            "asf": {"uid": "alice"},
+            "tokens": {"pat": "old-pat", "jwt": login_jwt("alice")},
+        }
+    )
+
+    seen = login_browser(monkeypatch)
+    with aioresponses.aioresponses() as mock:
+        _, exchanged = login_exchange_mock(mock)
+        client.app_login(timeout=10)
+
+    assert seen["uid"] == "alice"
+    # The stored JWT shows that the stored PAT is for this host, so ATR is asked to revoke it
+    assert exchanged["replaces"] == "old-pat"
+    assert config.read()["tokens"]["pat"] == "new-pat"
+    out = capsys.readouterr().out
+    assert "Waiting for you to sign in to example.invalid as alice and approve..." in out
+    assert "Signed in as alice on example.invalid." in out
+    assert "Note:" not in out
+    assert "Check that this is your account" not in out
+    assert "old-pat" not in out
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        {"pat": "old-pat"},
+        {"pat": "old-pat", "jwt": "not-a-jwt"},
+        {"pat": "old-pat", "jwt": login_jwt("alice", host="releases.apache.org")},
+    ],
+    ids=["no jwt", "bad jwt", "jwt of another host"],
+)
+def test_app_login_keeps_a_pat_that_may_be_for_another_host_to_itself(
+    fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch, tokens: dict[str, str]
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}, "tokens": tokens})
+
+    login_browser(monkeypatch)
+    with aioresponses.aioresponses() as mock:
+        _, exchanged = login_exchange_mock(mock)
+        client.app_login(timeout=10)
+
+    assert exchanged["replaces"] is None
+
+
+def test_app_login_as_a_named_account_notes_the_change(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}})
+
+    seen = login_browser(monkeypatch)
+    with aioresponses.aioresponses() as mock:
+        login_exchange_mock(mock, "bob")
+        client.app_login("bob", timeout=10)
+
+    assert seen["uid"] == "bob"
+    assert config.read()["asf"]["uid"] == "bob"
+    out = capsys.readouterr().out
+    assert "Signed in as bob on example.invalid." in out
+    assert "Note: this client was configured as alice before, and now acts as bob." in out
+
+
+def test_app_login_refuses_an_account_that_it_did_not_expect(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another user of the computer read the sign in address, changed the account in it, and approved as themselves
+    before = {"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}, "tokens": {"pat": "old-pat"}}
+    config.write(before)
+
+    login_browser(monkeypatch)
+    with aioresponses.aioresponses() as mock:
+        token, _ = login_exchange_mock(mock, "mallory")
+        with pytest.raises(SystemExit):
+            client.app_login(timeout=10)
+
+    assert config.read() == before
+    captured = capsys.readouterr()
+    assert "The sign in was approved as mallory, not as alice, so nothing was stored." in captured.err
+    assert "Signed in as" not in captured.out
+    for secret in ("new-pat", token):
+        assert secret not in captured.out + captured.err
+
+
+def test_app_login_no_browser_prints_the_address(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}})
+    monkeypatch.setattr(client.webbrowser, "open", lambda _url: pytest.fail("the browser was opened"))
+
+    with pytest.raises(SystemExit):
+        client.app_login(no_browser=True, timeout=0)
+
+    captured = capsys.readouterr()
+    assert "Open this address in a browser on this computer:" in captured.out
+    assert "https://example.invalid/tokens/client?port=" in captured.out
+    assert "Timed out waiting for the sign in to be approved" in captured.err
+    assert "tokens" not in config.read()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"status": 401, "payload": {"error": "The sign in code is invalid or has expired"}},
+        {"status": 302, "headers": {"Location": "https://attacker.invalid/"}},
+        {"payload": {"endpoint": "/jwt/create", "asfuid": "alice", "jwt": "example-jwt", "expires": 1}},
+        {"payload": {"endpoint": "/client/login", "asfuid": "alice", "pat": "example-pat", "jwt": "example-jwt"}},
+    ],
+    ids=["refused", "redirect", "another endpoint", "missing field"],
+)
+def test_app_login_stores_nothing_when_the_exchange_fails(
+    capsys: pytest.CaptureFixture[str],
+    fixture_config_env: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    response: dict[str, Any],
+) -> None:
+    before = {"atr": {"host": "example.invalid"}, "asf": {"uid": "alice"}, "tokens": {"pat": "old-pat"}}
+    config.write(before)
+
+    login_browser(monkeypatch)
+    with aioresponses.aioresponses() as mock:
+        mock.post("https://example.invalid/api/client/login", **response)
+        with pytest.raises(SystemExit):
+            client.app_login(timeout=10)
+
+    assert config.read() == before
+    stderr = capsys.readouterr().err
+    assert "example-pat" not in stderr
+    assert "example-jwt" not in stderr
+    # A refused exchange, such as of an expired code, says what to do about it
+    if "status" in response:
+        assert f"Credential request failed: {response['status']} https://example.invalid/api/client/login" in stderr
+        assert "Run 'atr login' to start a new one." in stderr
+
+
+@pytest.mark.parametrize("asf_uid", ["Alice", "a", "alice smith", "alice&port=1", "../alice"])
+def test_app_login_refuses_an_argument_that_is_not_an_asf_uid(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch, asf_uid: str
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}})
+    monkeypatch.setattr(client.webbrowser, "open", lambda _url: pytest.fail("the browser was opened"))
+
+    with pytest.raises(SystemExit):
+        client.app_login(asf_uid, timeout=0)
+
+    captured = capsys.readouterr()
+    assert "Not an ASF UID: " in captured.err
+    assert "tokens/client" not in captured.out
+
+
+def test_app_login_sends_nothing_when_the_code_is_not_a_code(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config.write({"atr": {"host": "example.invalid"}})
+
+    login_browser(monkeypatch, code="not a code")
+    with aioresponses.aioresponses() as mock:
+        with pytest.raises(SystemExit):
+            client.app_login(timeout=10)
+        assert mock.requests == {}
+
+    assert "The browser brought something that is not a sign in code." in capsys.readouterr().err
+
+
+def test_login_attempt_follows_pkce() -> None:
+    # The example in RFC 7636, appendix B
+    verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    assert login.challenge(verifier) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+    first, second = login.attempt_new(), login.attempt_new()
+    assert first.challenge == login.challenge(first.verifier)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", first.challenge)
+    # RFC 7636 allows a verifier of 43 to 128 characters
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43,128}", first.verifier)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{16,128}", first.state)
+    assert len({first.state, first.verifier, second.state, second.verifier}) == 4
+    # The models that the exchange is sent with accept what an attempt makes
+    models.api.ClientLoginArgs(code=LOGIN_CODE, verifier=first.verifier)
+
+
+def test_login_callback_page_does_not_say_that_the_sign_in_worked() -> None:
+    attempt = login.attempt_new()
+    with login.Listener(attempt) as listener:
+        server = threading.Thread(target=listener.handle_request)
+        server.start()
+        url = f"http://127.0.0.1:{listener.server_port}/callback?code={LOGIN_CODE}&state={attempt.state}"
+        with urllib.request.urlopen(url) as response:
+            page = response.read().decode()
+        server.join()
+    # The exchange of the code is still to come, and can fail
+    assert "Your approval has reached the atr client." in page
+    assert "Go back to your terminal to see the result." in page
+
+
+def test_login_listener_accepts_only_the_callback_of_its_own_attempt() -> None:
+    attempt = login.attempt_new()
+    with login.Listener(attempt) as listener:
+        assert listener.server_address[0] == "127.0.0.1"
+        good = f"/callback?code={LOGIN_CODE}&state={attempt.state}"
+        refused = [
+            (f"/?code={LOGIN_CODE}&state={attempt.state}", None, 404),
+            ("/callback", None, 400),
+            (f"/callback?code={LOGIN_CODE}", None, 400),
+            (f"/callback?code={LOGIN_CODE}&state={login.attempt_new().state}", None, 400),
+            (f"/callback?state={attempt.state}", None, 400),
+            # A name that an attacker's DNS points at the loopback address
+            (good, f"rebound.attacker.invalid:{listener.server_port}", 400),
+        ]
+        for path, host, status in refused:
+            assert login_get(listener, path, host) == status
+            assert listener.code is None
+        assert login_get(listener, good) == 200
+        assert login.code_wait(listener, timeout=0) == LOGIN_CODE
+
+
+def test_login_wait_times_out_while_a_connection_sends_nothing(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(login, "REQUEST_TIMEOUT", 0.2)
+    with login.Listener(login.attempt_new()) as listener:
+        # Connected, and never sends a request
+        with socket.create_connection(("127.0.0.1", listener.server_port)):
+            started = time.monotonic()
+            with pytest.raises(SystemExit):
+                login.code_wait(listener, timeout=0.5)
+            waited = time.monotonic() - started
+    assert waited < 3
+    assert "Timed out waiting for the sign in to be approved" in capsys.readouterr().err
 
 
 def test_app_release_list_not_found(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:

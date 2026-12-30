@@ -19,6 +19,7 @@ Usage: atr COMMAND
 │ jwt           JWT operations.                                                                                        │
 │ key           Key operations.                                                                                        │
 │ list          List all files within a release.                                                                       │
+│ login         Sign in through your browser, and store a new PAT and JWT in config.                                   │
 │ release       Release operations.                                                                                    │
 │ revisions     List all revisions for a release.                                                                      │
 │ rsync         Rsync a release.                                                                                       │
@@ -664,6 +665,22 @@ List all files within a release.
 │ *  PROJECT   [required]                                                                                              │
 │ *  VERSION   [required]                                                                                              │
 │    REVISION                                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## atr login
+
+```
+Usage: atr login [OPTIONS] [ARGS]
+
+Sign in through your browser, and store a new PAT and JWT in config.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ASF-UID  The ASF UID to sign in as, which defaults to asf.uid in config if that is set.                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --no-browser  Print the sign in address instead of opening it. [default: False]                                      │
+│ --timeout     How many seconds to wait for you to approve in the browser. [default: 300]                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
