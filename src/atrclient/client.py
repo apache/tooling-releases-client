@@ -1154,6 +1154,23 @@ def app_vote_start(
             ),
         ),
     ] = None,
+    release_notes: Annotated[
+        str | None,
+        cyclopts.Parameter(
+            name="--release-notes",
+            help="Literal text for {{RELEASE_NOTES}} in the project's vote email body template.",
+        ),
+    ] = None,
+    release_notes_file: Annotated[
+        str | None,
+        cyclopts.Parameter(
+            name="--release-notes-file",
+            help=(
+                "Path to a UTF-8 file containing the text for {{RELEASE_NOTES}} in the project's vote email "
+                "body template."
+            ),
+        ),
+    ] = None,
     concerns_noted: Annotated[
         str | None,
         cyclopts.Parameter(
@@ -1167,14 +1184,8 @@ def app_vote_start(
     ] = None,
     auto_publish: Annotated[bool, cyclopts.Parameter(name="--auto-publish")] = False,
 ) -> None:
-    if (body is not None) and (body_file is not None):
-        show.error_and_exit("Cannot use both --body and --body-file.")
-    if (body is not None) and os.path.isfile(body):
-        show.error_and_exit("The --body value names an existing file; use --body-file instead.")
-    body_text = body
-    if body_file is not None:
-        with open(body_file, encoding="utf-8") as fh:
-            body_text = fh.read()
+    body_text = option_text_read("--body", body, body_file)
+    release_notes_text = option_text_read("--release-notes", release_notes, release_notes_file)
 
     vote_start_args = models.api.VoteStartArgs(
         project=models.safe.ProjectKey(project),
@@ -1184,6 +1195,7 @@ def app_vote_start(
         vote_duration=duration,
         subject=subject,
         body=body_text,
+        release_notes=release_notes_text,
         concerns_noted=concerns_noted.split(",") if concerns_noted else [],
         automatic_publish_when_resolved=auto_publish,
     )
@@ -1398,6 +1410,17 @@ def main() -> None:
     #     # "Cyclopts application invoked without tokens"
     #     pass
     APP(sys.argv[1:])
+
+
+def option_text_read(name: str, text: str | None, path: str | None) -> str | None:
+    if (text is not None) and (path is not None):
+        show.error_and_exit(f"Cannot use both {name} and {name}-file.")
+    if (text is not None) and os.path.isfile(text):
+        show.error_and_exit(f"The {name} value names an existing file; use {name}-file instead.")
+    if path is None:
+        return text
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
 
 
 @contextlib.contextmanager

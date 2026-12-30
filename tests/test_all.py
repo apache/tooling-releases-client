@@ -1136,6 +1136,57 @@ def test_app_vote_start_rejects_file_path_as_literal_body(
     )
 
 
+def test_app_vote_start_rejects_file_path_as_literal_release_notes(
+    capsys: pytest.CaptureFixture[str], tmp_path: pathlib.Path
+) -> None:
+    notes_path = tmp_path / "notes.txt"
+    notes_path.write_text("This wave has 3 providers\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        client.app_vote_start(
+            "test-project", "2.3.1", mailing_list="dev@example.apache.org", release_notes=str(notes_path)
+        )
+
+    assert capsys.readouterr().err == (
+        "atr: error: The --release-notes value names an existing file; use --release-notes-file instead.\n"
+    )
+
+
+def test_app_vote_start_rejects_release_notes_and_release_notes_file(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        client.app_vote_start(
+            "test-project",
+            "2.3.1",
+            mailing_list="dev@example.apache.org",
+            release_notes="Literal notes",
+            release_notes_file="notes.txt",
+        )
+
+    assert capsys.readouterr().err == "atr: error: Cannot use both --release-notes and --release-notes-file.\n"
+
+
+def test_app_vote_start_sends_release_notes(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    captured: list[models.api.VoteStartArgs] = []
+    task = types.SimpleNamespace(model_dump_json=lambda indent: "{}")
+
+    def vote_start(args: models.api.VoteStartArgs) -> types.SimpleNamespace:
+        captured.append(args)
+        return types.SimpleNamespace(task=task)
+
+    monkeypatch.setattr(client.api, "vote_start", vote_start)
+    notes_path = tmp_path / "notes.txt"
+    notes_path.write_text("Żółw 1.0\n\n  amazon 9.20.0\n", encoding="utf-8")
+    command = ["start", "test-project", "2.3.1", "-m", "dev@example.apache.org"]
+
+    for options in ([], ["--release-notes", "See issue 123"], ["--release-notes-file", str(notes_path)]):
+        client.APP_VOTE([*command, *options], result_action="return_value")
+
+    assert [args.release_notes for args in captured] == [None, "See issue 123", "Żółw 1.0\n\n  amazon 9.20.0\n"]
+    assert [args.body for args in captured] == [None, None, None]
+
+
 def test_app_release_list_success(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:
     client.app_set("atr.host", "example.invalid")
 

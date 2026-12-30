@@ -74,7 +74,7 @@ atr vote start example 1.0.0 -m dev@example.apache.org \
 
 This specific command requires a committee member to run it, because automatic publishing requires it.
 
-The subject, body, and duration come from your project's templates and policy, unless you supply your own with `--subject`, `--body-file`, and `--duration`. ATR fills in template variables such as `{{REVIEW_URL}}` only in your project's templates, never in your own text. Omit the revision only if you made the latest one yourself, otherwise find it with `atr revisions example 1.0.0` and supply it after the version.
+The subject, body, and duration come from your project's templates and policy, unless you supply your own with `--subject`, `--body-file`, and `--duration`. ATR fills in template variables such as `{{REVIEW_URL}}` only in your project's templates, never in your own text. If your project's vote template uses `{{RELEASE_NOTES}}`, supply the text for it with `--release-notes` or `--release-notes-file`. Omit the revision only if you made the latest one yourself, otherwise find it with `atr revisions example 1.0.0` and supply it after the version.
 
 The vote then runs in the mailing list thread that ATR just started, and the voting procedure depends on the voting mode that you selected in ATR. When the voting period ends, resolve an email vote on the website. If your project uses Trusted Voting, and you did not select automatic vote resolution on the website, you can use the client:
 
