@@ -54,6 +54,7 @@ YAML_SCHEMA: strictyaml.Map = strictyaml.Map(
         strictyaml.Optional("output"): strictyaml.Map(
             {
                 strictyaml.Optional("json"): strictyaml.Bool(),
+                strictyaml.Optional("stderr_to_stdout"): strictyaml.Bool(),
             }
         ),
         strictyaml.Optional("signing"): strictyaml.Map(

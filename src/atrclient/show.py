@@ -26,9 +26,20 @@ import atrclient.config as config
 import atrclient.models.schema as schema
 
 
+def diagnostic(message: str) -> None:
+    # Diagnostics go to stderr unless the user opts in to receiving them on stdout
+    # A broken configuration file must not prevent an error from being reported
+    try:
+        merge = config.get(config.read(), ["output", "stderr_to_stdout"]) is True
+    except RuntimeError:
+        merge = False
+    stream = sys.stdout if merge else sys.stderr
+    stream.write(message)
+    stream.flush()
+
+
 def error_and_exit(message: str, code: int = 1) -> NoReturn:
-    sys.stderr.write(f"atr: error: {message}\n")
-    sys.stderr.flush()
+    diagnostic(f"atr: error: {message}\n")
     raise SystemExit(code)
 
 
@@ -45,5 +56,4 @@ def json_or_message(data: basic.JSON | schema.Strict, message: str | None = None
 
 
 def warning(message: str) -> None:
-    sys.stderr.write(f"atr: warning: {message}\n")
-    sys.stderr.flush()
+    diagnostic(f"atr: warning: {message}\n")

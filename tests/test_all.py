@@ -38,6 +38,7 @@ import pytest
 import atrclient.client as client
 import atrclient.config as config
 import atrclient.models as models
+import atrclient.show as show
 import atrclient.sign as sign
 
 if TYPE_CHECKING:
@@ -894,6 +895,46 @@ def test_app_sign_uploads_detached_signature(
     signature, _ = openpgp.DetachedSignature.from_armor(armored)
     signature.verify(key.to_public_key(), b"sbom bytes")
     assert (tmp_path / "artifact.tar.gz.cdx.json.asc").read_text(encoding="utf-8") == armored
+
+
+def test_show_diagnostics_default_to_stderr(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    show.warning("Careful.")
+    with pytest.raises(SystemExit) as exc_info:
+        show.error_and_exit("Failed.", code=3)
+
+    captured = capsys.readouterr()
+    assert exc_info.value.code == 3
+    assert captured.out == ""
+    assert captured.err == "atr: warning: Careful.\natr: error: Failed.\n"
+
+
+def test_show_diagnostics_stderr_to_stdout(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    config.write({"output": {"stderr_to_stdout": True}})
+
+    show.warning("Careful.")
+    with pytest.raises(SystemExit):
+        show.error_and_exit("Failed.")
+
+    captured = capsys.readouterr()
+    assert captured.out == "atr: warning: Careful.\natr: error: Failed.\n"
+    assert captured.err == ""
+
+
+def test_show_error_survives_invalid_config(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    fixture_config_env.write_text("unknown:\n  key: value\n")
+
+    with pytest.raises(SystemExit):
+        show.error_and_exit("Failed.")
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "atr: error: Failed.\n"
 
 
 def test_sign_ignores_revoked_uid_certifications() -> None:
