@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import cyclopts
 import jwt
 import pgpy
+import pydantic
 
 import atrclient.api as api
 import atrclient.basic as basic
@@ -1061,6 +1062,31 @@ def app_verify(project: str, version: str, url: str, target: str = ".", /, verbo
     with target_path.open("xb") as file:
         file.write(artifact_data)
     print(f"Saved to {target_path}")
+
+
+@APP_VOTE.command(name="cast", help="Cast a Trusted Vote ballot.")
+def app_vote_cast(
+    project: str,
+    version: str,
+    choice: Annotated[Literal["+1", "0", "-1"], cyclopts.Parameter(allow_leading_hyphen=True)],
+    /,
+    *,
+    comment: Annotated[str, cyclopts.Parameter(alias="-c", help="Required when voting 0 or -1.")] = "",
+) -> None:
+    try:
+        vote_cast_args = models.api.VoteCastArgs(
+            project=models.safe.ProjectKey(project),
+            version=models.safe.VersionKey(version),
+            choice=models.sql.VoteChoice(choice),
+            comment=comment,
+        )
+    except pydantic.ValidationError as e:
+        show.error_and_exit(e.errors()[0]["msg"])
+
+    result = api.vote_cast(vote_cast_args)
+    print(f"Vote cast for {project} {version}.")
+    if result.receipt_email_to:
+        print(f"Receipt sent to {', '.join(result.receipt_email_to)}.")
 
 
 @APP_VOTE.command(name="resolve", help="Resolve a vote.")
