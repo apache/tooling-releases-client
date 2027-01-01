@@ -214,8 +214,12 @@ def project_get(api: ApiGet, project: str) -> models.api.ProjectGetResults:
 def project_releases(api: ApiGet, project: str) -> models.api.ProjectReleasesResults:
     response = api.get(project)
     results = models.api.validate_project_releases(response)
-    if len(results.releases) < results.count:
-        show.warning(f"showing {len(results.releases)} of {results.count} releases")
+    while len(results.releases) < results.count:
+        response = api.get(project, query={"offset": len(results.releases)})
+        page = models.api.validate_project_releases(response)
+        if (not page.releases) or (page.count != results.count):
+            raise models.api.ResultsTypeError("Releases changed during pagination. Please retry.")
+        results.releases = [*results.releases, *page.releases]
     return results
 
 
@@ -255,8 +259,12 @@ def release_paths(
 ) -> models.api.ReleasePathsResults:
     response = api.get(project, version, revision=revision)
     results = models.api.validate_release_paths(response)
-    if len(results.rel_paths) < results.count:
-        show.warning(f"showing {len(results.rel_paths)} of {results.count} paths")
+    while len(results.rel_paths) < results.count:
+        response = api.get(project, version, revision=revision, query={"offset": len(results.rel_paths)})
+        page = models.api.validate_release_paths(response)
+        if (not page.rel_paths) or (page.count != results.count):
+            raise models.api.ResultsTypeError("Paths changed during pagination. Please retry.")
+        results.rel_paths = [*results.rel_paths, *page.rel_paths]
     return results
 
 

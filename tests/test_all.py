@@ -1136,6 +1136,55 @@ def test_app_vote_start_rejects_file_path_as_literal_body(
     )
 
 
+def test_app_list_fetches_every_page(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:
+    client.app_set("atr.host", "example.invalid")
+    capsys.readouterr()
+    paths_url = "https://example.invalid/api/release/paths/test-project/2.3.1/00003"
+    with aioresponses.aioresponses() as mock:
+        mock.get(paths_url, payload={"endpoint": "/release/paths", "count": 5, "rel_paths": ["a", "b"]})
+        mock.get(f"{paths_url}?offset=2", payload={"endpoint": "/release/paths", "count": 5, "rel_paths": ["c", "d"]})
+        mock.get(f"{paths_url}?offset=4", payload={"endpoint": "/release/paths", "count": 5, "rel_paths": ["e"]})
+        client.app_list("test-project", "2.3.1", "00003")
+    assert capsys.readouterr().out.split() == ["a", "b", "c", "d", "e"]
+
+
+@pytest.mark.parametrize("change", [{"count": 4}, {"rel_paths": []}])
+def test_app_list_rejects_inconsistent_pages(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path, change: dict[str, Any]
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    capsys.readouterr()
+    paths_url = "https://example.invalid/api/release/paths/test-project/2.3.1"
+    page = {"endpoint": "/release/paths", "count": 3, "rel_paths": ["c"]}
+    with aioresponses.aioresponses() as mock:
+        mock.get(paths_url, payload={**page, "rel_paths": ["a", "b"]})
+        mock.get(f"{paths_url}?offset=2", payload={**page, **change})
+        with pytest.raises(SystemExit):
+            client.app_list("test-project", "2.3.1")
+    captured = capsys.readouterr()
+    assert "Paths changed" in captured.err
+    assert captured.out == ""
+
+
+def test_app_release_list_fetches_every_page(
+    capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path
+) -> None:
+    client.app_set("atr.host", "example.invalid")
+    releases_url = "https://example.invalid/api/project/releases/test-project"
+    newer, older = [
+        {"project_name": "test-project", "version": version, "phase": "release", "created": "2025-01-01T00:00:00Z"}
+        for version in ("2.3.1", "2.3.0")
+    ]
+    with aioresponses.aioresponses() as mock:
+        mock.get(releases_url, payload={"endpoint": "/project/releases", "count": 2, "releases": [newer]})
+        mock.get(f"{releases_url}?offset=1", payload={"endpoint": "/project/releases", "count": 2, "releases": [older]})
+        client.app_release_list("test-project")
+    captured = capsys.readouterr()
+    assert "Total releases: 2" in captured.out
+    assert "2.3.1" in captured.out
+    assert "2.3.0" in captured.out
+
+
 def test_app_release_list_success(capsys: pytest.CaptureFixture[str], fixture_config_env: pathlib.Path) -> None:
     client.app_set("atr.host", "example.invalid")
 
