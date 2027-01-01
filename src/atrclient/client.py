@@ -810,8 +810,6 @@ def app_revisions(project: str, version: str, /) -> None:
 
 @APP.command(name="rsync", help="Rsync a release.")
 def app_rsync(project: str, version: str, source: str = ".", target: str = "/", /) -> None:
-    import subprocess
-
     with config.lock() as cfg:
         asf_uid = config.get(cfg, ["asf", "uid"])
     if asf_uid is None:
@@ -828,12 +826,11 @@ def app_rsync(project: str, version: str, source: str = ".", target: str = "/", 
         # Must not do this if target is empty
         target += "/"
 
-    host, _verify_ssl = config.host_get()
-    if ":" in host:
-        host, _port = host.split(":", 1)
+    web_host, _verify_ssl = config.host_get()
+    host = web_host.split(":", 1)[0]
     remote_target = f"{asf_uid}@{host}:/{project}/{version}/{target}"
     cmd = ["rsync", "-av", "-e", "ssh -p 2222", source, remote_target]
-    subprocess.run(cmd, check=True)
+    rsync_run(cmd, web_host)
 
 
 @APP_SBOM.command(name="generate", help="Generate and augment a CycloneDX SBOM for a release artifact.")
@@ -1413,6 +1410,36 @@ def releases_display(releases: Sequence[models.sql.Release]) -> None:
             created_formatted = "Unknown"
         latest = release.latest_revision_number or "-"
         print(f"  {version:<24} {latest:<7} {phase_short:<11} {created_formatted}")
+
+
+def rsync_run(cmd: list[str], web_host: str) -> None:
+    import subprocess
+
+    try:
+        process = subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True, errors="replace")
+    except FileNotFoundError:
+        show.error_and_exit("Could not find rsync. Please install it and try again.")
+
+    # We relay stderr as it arrives, watching for the message that ssh prints when the server refuses our keys
+    # Interactive ssh prompts are unaffected, because ssh writes those to the terminal and not to stderr
+    key_refused = False
+    if process.stderr is not None:
+        for line in process.stderr:
+            message = line.removesuffix("\n")
+            if not message:
+                continue
+            show.warning(message)
+            if "Permission denied" in message:
+                key_refused = True
+    code = process.wait()
+    if code == 0:
+        return
+    if key_refused:
+        show.error_and_exit(
+            f"ATR refused your SSH key. You can add an SSH key at https://{web_host}/keys/ssh/add",
+            code,
+        )
+    show.error_and_exit(f"rsync failed with exit code {code}.", code)
 
 
 def signing_component_load(key: str | None) -> tuple[openpgp.SecretKey, openpgp.SecretKey | openpgp.SecretSubkey]:
