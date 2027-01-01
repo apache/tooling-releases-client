@@ -279,7 +279,6 @@ Developer operations.
 │ key     Return a test OpenPGP key.                                                                                   │
 │ pat     Read a PAT from development configuration.                                                                   │
 │ pwd     Show the current working directory.                                                                          │
-│ stamp   Update version in pyproject.toml.                                                                            │
 │ token   Generate a random alphabetical token.                                                                        │
 │ user    Show the value of $USER.                                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -328,14 +327,6 @@ Read a PAT from development configuration.
 Usage: atr dev pwd
 
 Show the current working directory.
-```
-
-### atr dev stamp
-
-```
-Usage: atr dev stamp
-
-Update version in pyproject.toml.
 ```
 
 ### atr dev token

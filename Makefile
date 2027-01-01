@@ -4,10 +4,6 @@ build:
 	uv build
 
 bump:
-	@# This assumes that we have the latest version of "dev stamp"
-	@# If not, run "uv pip install -e ." first
-	@# The dev stamp command adds --exclude-newer to the uv.lock file
-	uv run --locked atr dev stamp
 	uv lock --upgrade
 	uv sync --locked --all-groups
 

@@ -31,7 +31,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import signal
 import sys
 import time
@@ -450,34 +449,6 @@ def app_dev_pat() -> None:
 @APP_DEV.command(name="pwd", help="Show the current working directory.")
 def app_dev_pwd() -> None:
     print(os.getcwd())
-
-
-@APP_DEV.command(name="stamp", help="Update version in pyproject.toml.")
-def app_dev_stamp() -> None:
-    path = pathlib.Path("pyproject.toml")
-    if not path.exists():
-        show.error_and_exit("pyproject.toml not found.")
-
-    text_v1 = path.read_text()
-
-    v = datetime.datetime.now(datetime.UTC).strftime("0.%Y%m%d.%H%M")
-    text_v2 = re.sub(r"0\.\d{8}\.\d{4}", v, text_v1)
-    version_updated = not (text_v1 == text_v2)
-
-    if version_updated:
-        path.write_text(text_v2, "utf-8")
-    print("Updated version." if version_updated else "Did not update version.")
-
-    path = pathlib.Path("tests/cli_version.t")
-    if not path.exists():
-        show.warning("tests/cli_version.t not found.")
-        return
-    text_v1 = path.read_text(encoding="utf-8")
-    text_v2 = re.sub(r"0\.\d{8}\.\d{4}", v, text_v1)
-    version_updated = not (text_v1 == text_v2)
-    if version_updated:
-        path.write_text(text_v2, "utf-8")
-        print("Updated tests/cli_version.t.")
 
 
 @APP_DEV.command(name="token", help="Generate a random alphabetical token.")

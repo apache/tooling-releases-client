@@ -70,7 +70,7 @@ If you have `pip3` available, you can also run the following to install the `atr
 pip3 install git+https://github.com/apache/tooling-releases-client
 ```
 
-This will place the `atr` command in the directory that `pip3` is configured to add commands to.
+This will place the `atr` command in the directory that `pip3` is configured to add commands to. To update it later, pass `--force-reinstall` to the same command.
 
 ### Configuration
 

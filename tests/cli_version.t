@@ -1,2 +1,2 @@
 $ atr --version
-0.20<.skip.>.<.skip.>
+0.0.<.skip.>

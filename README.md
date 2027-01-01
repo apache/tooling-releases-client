@@ -10,15 +10,14 @@ The ATR API is not stable, so please do not rely on its schema. The client CLI i
 
 ## Quick Start
 
-1. Installation of **atr** client from within a target directory.
+1. Installation of **atr** client, using [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
    ```
-   python3 -m venv venv
-   source venv/bin/activate
-   pip3 install -U pip setuptools wheel
-   pip3 install git+https://github.com/apache/tooling-releases-client
+   uv tool install "apache-trusted-releases @ git+https://github.com/apache/tooling-releases-client"
    atr --version
    ```
+
+   To update the client later, run `uv tool upgrade apache-trusted-releases`.
 
 2. Configuration
 
@@ -30,14 +29,17 @@ The ATR API is not stable, so please do not rely on its schema. The client CLI i
 
    The `atr set tokens.pat` command prompts for your PAT from the ATR site, without echoing it. In scripts, pipe the PAT to `atr set tokens.pat --stdin` instead. Do not pass the PAT as a command line argument, because it would then be recorded in your shell history and exposed to other local processes.
 
-If you do not have a compatible version of Python (we currently require 3.12 or higher), then you can try using the following commands:
+If you prefer pip, and have Python 3.12 or higher, you can install the client in a virtual environment instead:
 
 ```
-curl -LsSf https://astral.sh/uv/install.sh | sh
-uv tool install "apache-trusted-releases @ git+https://github.com/apache/tooling-releases-client"
+python3 -m venv venv
+source venv/bin/activate
+pip3 install git+https://github.com/apache/tooling-releases-client
 ```
 
-And you should then have an `atr` command available. You can then follow the [release process guide](https://github.com/apache/tooling-releases-client/blob/main/RELEASE-PROCESS.md) to learn how to make a release using the client.
+To update it later, activate the environment again and pass `--force-reinstall` to the same `pip3 install` command. The client's version stays the same between releases, so without that option pip keeps the code that you already have.
+
+You can then follow the [release process guide](https://github.com/apache/tooling-releases-client/blob/main/RELEASE-PROCESS.md) to learn how to make a release using the client.
 
 ## Development
 
